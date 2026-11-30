@@ -126,15 +126,18 @@ def _matches_if_none_match(header: str | None, etag: str) -> bool:
     return any(part.strip().removeprefix("W/") == wanted for part in header.split(","))
 
 
-def conditional_json(request: Request, data: BaseModel | list, adapter: TypeAdapter | None = None) -> Response:
+def conditional_json(request: Request, data: BaseModel | list | bytes, adapter: TypeAdapter | None = None) -> Response:
     """
     Serialize `data` exactly as FastAPI would (camelCase aliases), tag it,
     and answer 304 if the client already has this exact body.
 
     The route still declares response_model for the docs; returning a
     Response directly makes FastAPI send these bytes as they are.
+    Phase 6: `data` may already BE the JSON bytes (from the read cache).
     """
-    if isinstance(data, BaseModel):
+    if isinstance(data, bytes):
+        body = data
+    elif isinstance(data, BaseModel):
         body = data.model_dump_json(by_alias=True).encode()
     else:
         body = (adapter or TypeAdapter(list)).dump_json(data, by_alias=True)

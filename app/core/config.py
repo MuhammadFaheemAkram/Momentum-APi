@@ -63,6 +63,14 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_json: bool = False
 
+    # --- Redis (Phase 6: the read cache; Phase 7: the job queue) -----------
+    redis_url: str = "redis://localhost:6379/0"
+    # Cache the read models (dashboard, analytics, habit calendar) in Redis.
+    # Keys contain the user's change-counter version, so a write makes the old
+    # entry unreachable by itself (app/services/read_cache.py).
+    read_cache_enabled: bool = True
+    read_cache_ttl_seconds: int = Field(default=24 * 3600, ge=1)
+
     # The TIME LAB (/lab/time/...): reproduces the apps' date bugs.
     # Development only: never switch it on in production.
     lab_enabled: bool = False

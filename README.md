@@ -18,9 +18,9 @@ This is the fourth backend in the learning path:
 | 2 | Check-ins and streaks: schedule-aware rules, **gaps-and-islands SQL** checked against Python with **Hypothesis**, `/today` | ✅ Done ([summary](docs/PHASE_2_SUMMARY.md)) |
 | 3 | Routines with **fractional indexing**, goals in **period windows**, an **achievement rules engine** (exactly-once unlocks, backfill), search | ✅ Done ([summary](docs/PHASE_3_SUMMARY.md)) |
 | 4 | Sync I: per-user change counter, **the commit-order gap**, `GET /sync/changes`, ETag/304 and If-Match/412 | ✅ Done ([summary](docs/PHASE_4_SUMMARY.md)) |
-| 5 | Sync II: `POST /sync/push`, **exactly-once mutations**, a **three-way field merge** with rules per type, the **convergence harness** | ✅ Done, in review ([summary](docs/PHASE_5_SUMMARY.md)) |
-| 6 | Analytics at scale (1M rows, rollups vs Redis cache) | ⏳ Next |
-| 7 | Jobs (arq on Redis), per-time-zone scheduling, data lifecycle | |
+| 5 | Sync II: `POST /sync/push`, **exactly-once mutations**, a **three-way field merge** with rules per type, the **convergence harness** | ✅ Done ([summary](docs/PHASE_5_SUMMARY.md)) |
+| 6 | Analytics at scale: dashboard, analytics, heatmap; **2.6M seeded check-ins**, EXPLAIN, **Redis cache with version keys** vs rollups, measured | ✅ Done, in review ([summary](docs/PHASE_6_SUMMARY.md)) |
+| 7 | Jobs (arq on Redis), per-time-zone scheduling, data lifecycle | ⏳ Next |
 | 8 | Production: Docker Compose on Colima, metrics, sync load test, backup drill | |
 | 9–10 | Android app on the API (app phases 8A/8B) | |
 | 11–12 | iOS app on the API (app phases 8A/8B) | |
@@ -32,7 +32,7 @@ Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).
 
 The same as Evently: FastAPI (`async def`), SQLAlchemy 2 `AsyncSession` + asyncpg, async Alembic, Pydantic v2 (camelCase JSON), pytest + pytest-asyncio + `httpx.AsyncClient`, Argon2id, JWT + rotating refresh tokens.
 
-Phase 2 added Hypothesis (property-based tests). Arriving later: Redis + arq (Phases 6–7), Prometheus metrics and Docker on Colima (Phase 8).
+Phase 2 added Hypothesis (property-based tests), Phase 6 Redis (`redis.asyncio`, the read cache). Arriving later: arq (Phase 7), Prometheus metrics and Docker on Colima (Phase 8).
 
 ## Project Structure
 
@@ -45,25 +45,28 @@ momentum-api/
 │   │   ├── local_time.py       ← instants ↔ local dates, DST gaps and folds
 │   │   ├── versions.py         ← per-user change counter + the before_flush hook (Phase 4); lock_counter (Phase 5)
 │   │   ├── http_cache.py       ← ETag/304 and If-Match/412 (Phase 4)
+│   │   ├── redis.py            ← one shared Redis client, short timeouts (Phase 6)
 │   │   └── ...                 ← config, async database (+ save(): who commits, Phase 5), errors, logging, middleware, security, rate limits (from Evently)
 │   ├── domain/                 ← pure rules: streaks, ranks (fractional indexing), goal windows, achievements, the three-way merge
 │   ├── models/                 ← users, settings, habits, entries, routines (+ items, checks), goals (+ progress), achievements, change counters, sync mutations
 │   ├── schemas/                ← JSON shapes; the habit schedule is a discriminated union
-│   ├── repositories/           ← async queries; stats_repository.py = streaks in ONE SQL query; synced_repository.py = generic create-or-replace
-│   ├── services/               ← auth, settings, habits, check-ins + today, routines, goals, achievements, search, sync (pull) + push
+│   ├── repositories/           ← async queries; stats_repository.py = streaks in ONE SQL query; analytics_repository.py = generate_series calendars; synced_repository.py = generic create-or-replace
+│   ├── services/               ← auth, settings, habits, check-ins + today, routines, goals, achievements, search, sync (pull) + push, analytics + read_cache (Phase 6)
 │   ├── lab/time_lab.py         ← both apps' date bugs, reproduced
 │   └── api/routes/             ← auth, settings, habits, entries, today, routines, goals, achievements, search, sync, health, lab
 ├── alembic/                    ← migrations (async env.py)
 ├── scripts/
 │   ├── seed_demo_data.py       ← demo@momentum.app: 5 habits, 2 weeks of check-ins, 2 routines, 3 goals
-│   └── backfill_achievements.py ← unlock badges users already earned (after adding a badge)
-├── tests/                      ← 262 async tests (incl. Hypothesis: streaks, merge rules, the convergence harness)
+│   ├── backfill_achievements.py ← unlock badges users already earned (after adding a badge)
+│   ├── seed_scale.py           ← 10,000 users / 2.6M check-ins in a separate *bench* database (Phase 6)
+│   └── benchmark_reads.py      ← p50/p95, cold vs warm, cache miss vs hit, rollup costs, throughput, EXPLAIN
+├── tests/                      ← 286 async tests (incl. Hypothesis: streaks, merge rules, the convergence harness)
 └── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
 ```
 
 ## Setup
 
-Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgres.app first (`open -a Postgres`).
+Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app), Redis (`brew install redis`, Phase 6). Start Postgres.app first (`open -a Postgres`) and Redis (`brew services start redis`; without it the API still works, only uncached).
 
 1. Create the database user and databases in `psql -h localhost -d postgres`:
 
@@ -108,6 +111,8 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgre
 | The time lab | http://127.0.0.1:8004/docs → "Lab" (needs `LAB_ENABLED=true`) |
 | SQL vs Python streaks, with statistics | `pytest tests/test_streak_equivalence.py --hypothesis-show-statistics` |
 | A deep convergence run (2,000 random histories) | `SYNC_EXAMPLES=2000 pytest tests/test_convergence.py` |
+| Start Redis (the read cache; reads still work without it) | `brew services start redis` |
+| Benchmark the read models (bench DB, see PHASE_6_SUMMARY) | `python -m scripts.benchmark_reads --database-url <bench url>` |
 | Unlock already-earned badges | `python -m scripts.backfill_achievements` |
 | Check for unused imports | `python -m pyflakes app tests scripts` |
 | New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types and CHECKs) |
@@ -115,6 +120,14 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgre
 | Models and DB in sync? | `alembic check` |
 
 Ports: 8000 Movie, 8001 SpendWise, 8002 Evently, 8003 Evently's fake push provider, **8004 Momentum**.
+
+## Reading Order for Phase 6
+
+1. `docs/PHASE_6_SUMMARY.md` (the measurements and the decision), then `docs/LEARNING_NOTES.md` sections 47–54
+2. `app/repositories/analytics_repository.py`: the "due" rules and `generate_series` calendars
+3. `app/services/analytics_service.py` + `tests/test_analytics.py`: one consistency score, the heatmap states
+4. `app/services/read_cache.py` + `tests/test_read_cache.py`: version keys, the order, failing open
+5. `scripts/seed_scale.py` and `scripts/benchmark_reads.py`: how the numbers were made
 
 ## Reading Order for Phase 5
 

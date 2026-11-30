@@ -521,3 +521,78 @@ Hypothesis draws random histories. At the end it checks five properties:
 **Two races, two mechanisms:**
 - A retry racing the original waits on the claim's **primary key**.
 - Two pushes with the same mutations in **opposite orders** would deadlock: each holds one claim and waits for the other's. Locking the user's change counter **first** in every push makes them take turns. The test forces the bad interleaving with a short sleep and gets a 500 without the lock.
+
+## Phase 6: Analytics at Scale
+
+### 47. Read models: define each number once, on the server
+
+Before writing a query, look at what the screens actually show. Both apps were surveyed; they had three consistency formulas and two "today" denominators. The API now defines:
+- **consistency** = the mean of each active habit's 30-day rate;
+- **due** = per the schedule, with skips neutral;
+- **archived habits** = no rates, but kept in history counts.
+
+The apps display these numbers instead of computing their own. Kotlin analogy: one shared `UseCase` instead of one per screen.
+
+### 48. Calendars with `generate_series` + `LEFT JOIN`
+
+A day without check-ins has no row, yet the chart needs "0". `generate_series(:start, :end, '1 day')` makes every day, and `LEFT JOIN habit_entries` keeps the empty ones. `count(c.day)` counts only real matches (`count(*)` would count the empty row as 1).
+
+Weeks work the same way with `'7 days'`, starting from the user's week start.
+
+### 49. Measure first: what grows with what?
+
+`EXPLAIN (ANALYZE, BUFFERS)` shows, for each node, the actual time, the rows, and `shared hit` (the page was in memory) vs `read` (it came from disk).
+
+For the heaviest user everything was an index scan and a hit, yet it took ~31 ms. The time went to CPU: ~13,000 generated day periods plus window functions.
+
+The lesson: the table holds 2.6M rows, but **the work grows with one user's history**. An index finds rows fast; it can't make a 3-year streak calculation smaller. The fixes that can are caching the result, or storing partial results (a rollup).
+
+### 50. Big test data inside the database
+
+`INSERT ... SELECT` with `generate_series` and `random()` made 2.6M rows in 26 s; row by row from Python would take hours. `setseed()` makes `random()` repeat between runs.
+
+**The trap:** in `generate_series(1, 1 + random() * 6)` inside a `LATERAL` join, PostgreSQL evaluated `random()` **once** for the whole query, so every user got 5 habits. Draw per-row randoms as columns of that row first.
+
+**Always check the distribution** (`avg`, `min`, `max`, percentiles) before trusting a benchmark.
+
+### 51. Benchmarks that don't lie
+
+- **Percentiles, not averages:** p95/p99 are the users who wait.
+- **Cold vs warm:** with 128 MB of `shared_buffers` and 716 MB of data, the first touch of a user's rows is slower. Report both, or the endpoint you measure first looks worse.
+- **Group the users by what drives the cost:** normal vs power users.
+- **Check that the load is what you think:** `random.Random(1).choice(...)` inside a loop made a new generator each time and picked the same user 2,000 times.
+- **Measure throughput with concurrency:** latency alone hides where the database CPU runs out (320 vs 4,000 req/s).
+
+### 52. Cache-aside with version keys
+
+1. Build the key.
+2. `GET` it; on a hit, return it.
+3. On a miss: compute, `SET` with a TTL, return.
+
+Invalidation is the hard part of caching. Here it's free: the key contains the user's **change-counter version** (Phase 4) and their **local date**. Every write path (online, sync push, scripts, settings) moves the counter, so the next read builds a new key. No `DELETE` anywhere, nothing to forget, and old keys expire.
+
+**Order:** read the version **before** computing. The other way round, old data could be stored under the new version.
+
+**Fail open:** short timeouts, catch `RedisError`, compute instead, log a warning. A cache must never be needed for correctness.
+
+**Store the bytes**, not objects: a hit then skips the queries, the Python work and the serialization.
+
+### 53. What not to cache, and when rollups pay
+
+The calendar costs 0.9 ms to compute; a hit saved 0.4 ms and a miss added 0.4 ms. A cache only pays when computing costs clearly more than a round trip to Redis.
+
+**Rollup tables** (stored partial results, updated on writes) speed up **every** read, including the first after a write, which a cache can't. They cost:
+- work on every check-in;
+- jobs for changes that come from time alone (midnight, grace periods, rate windows);
+- full recomputes after retroactive edits (a schedule change, a check-in for last month).
+
+Here that buys ~25 ms for 1% of users, so they weren't built. The written trigger to revisit: power users' first reads pass ~100 ms.
+
+### 54. Redis in a Python app
+
+- `redis.asyncio` is the async client: `await r.get(key)`.
+- Create **one** client per process (it holds a connection pool) and close it at shutdown (`lifespan`).
+- Use separate logical databases so data never mixes: dev 0, benchmark 14, tests 15.
+- `SCAN` (`scan_iter`) walks keys without blocking Redis; `KEYS` blocks it, so use `KEYS` only in a quick check at the terminal.
+
+Kotlin analogy: one shared `OkHttpClient`, never one per call.

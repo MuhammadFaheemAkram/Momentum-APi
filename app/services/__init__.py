@@ -1,4 +1,5 @@
 from app.services.achievement_service import AchievementService
+from app.services.analytics_service import AnalyticsService
 from app.services.auth_service import AuthService
 from app.services.entry_service import EntryService
 from app.services.goal_service import GoalService
@@ -11,6 +12,7 @@ from app.services.sync_service import SyncService
 
 __all__ = [
     "AchievementService",
+    "AnalyticsService",
     "AuthService",
     "EntryService",
     "GoalService",

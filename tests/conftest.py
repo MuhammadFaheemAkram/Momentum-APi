@@ -31,6 +31,8 @@ from app.core.config import settings
 # The lab router is registered only when LAB_ENABLED is true, and main.py
 # reads the setting at IMPORT time, so switch it on BEFORE importing the app.
 settings.lab_enabled = True
+# Phase 6: the tests' read cache lives in Redis database 15, never next to dev data (0).
+settings.redis_url = "redis://localhost:6379/15"
 
 import app.core.clock as clock_module  # noqa: E402
 import app.core.rate_limit as rate_limit_module  # noqa: E402  (an alias: `app` is the FastAPI app here)
@@ -68,10 +70,23 @@ async def create_test_tables():
         # create_all() makes empty tables, so the tests insert the same list.
         # (achievement_definitions is NOT truncated after each test.)
         await connection.execute(insert(AchievementDefinition), DEFAULT_ACHIEVEMENTS)
+    await flush_test_redis()
     yield
     async with test_engine.begin() as connection:
         await connection.run_sync(Base.metadata.drop_all)
     await test_engine.dispose()
+
+
+async def flush_test_redis() -> None:
+    """Empty Redis database 15 (the tests' own). Without Redis the tests still pass: the cache fails open."""
+    from redis.exceptions import RedisError
+
+    from app.core.redis import get_redis
+
+    try:
+        await get_redis().flushdb()
+    except RedisError:
+        pass
 
 
 @pytest.fixture(autouse=True)

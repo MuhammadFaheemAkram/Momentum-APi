@@ -18,7 +18,8 @@ After the backend come the **Android** integration and then the **iOS** integrat
 - **Phase 2 done** ([summary](PHASE_2_SUMMARY.md)).
 - **Phase 3 done** ([summary](PHASE_3_SUMMARY.md)).
 - **Phase 4 done** ([summary](PHASE_4_SUMMARY.md)).
-- **Phase 5 done**, in review ([summary](PHASE_5_SUMMARY.md)). Changed from this plan: mutations carry the **base values** of the fields they change instead of a `baseVersion` (a version can't tell which field changed, and two offline edits on one phone would conflict with each other). See PHASE_5_SUMMARY.
+- **Phase 5 done** ([summary](PHASE_5_SUMMARY.md)). Changed from this plan: mutations carry the **base values** of the fields they change instead of a `baseVersion` (a version can't tell which field changed, and two offline edits on one phone would conflict with each other). See PHASE_5_SUMMARY.
+- **Phase 6 done**, in review ([summary](PHASE_6_SUMMARY.md)). Measured on 2.6M check-ins: compute on read + a Redis cache with version keys were kept; rollup tables were **not** built (the trigger to revisit is in the summary). The weekly/monthly reports are part of `GET /analytics`, and the habit view is `GET /habits/{id}/calendar`.
 
 ---
 
@@ -141,7 +142,7 @@ achievement_definitions  code PK, title, description, icon, rule_kind, threshold
 user_achievements  user_id, code, unlocked_at                PK (user_id, code)
 user_change_counters  user_id PK, last_version BIGINT       (Phase 4)
 sync_mutations     user_id, mutation_id, result JSONB, created_at  PK (user_id, mutation_id)   (Phase 5)
-habit_rollups      habit_id PK, current_streak, longest_streak, last_done_date, … (Phase 6, if measured faster)
+habit_rollups      (Phase 6: measured and NOT built; see PHASE_6_SUMMARY for the numbers and the trigger to revisit)
 notifications      outbox + inbox, as in Evently (Phase 7, now sent by arq)
 ```
 
@@ -167,7 +168,7 @@ Sync (Phases 4–5)
   POST   /sync/push                    {mutations:[{mutationId, entity, op, key, base, fields}]}   (Phase 5: base VALUES, not baseVersion)
                                        → per mutation: applied | merged | conflict | rejected (+ server copy)
 
-Read models (Phase 6)          GET /dashboard · /analytics?range= · /habits/{id}/stats · /reports/weekly
+Read models (Phase 6)          GET /dashboard · /analytics?weeks= · /habits/{id}/calendar?weeks=   (reports folded into /analytics)
                                ETag + If-None-Match → 304
 Search                         GET /search?q=   (habits, goals, routines)
 Lifecycle (Phase 7)            POST /me/export → job → GET /me/export/{id} (streamed JSON)

@@ -234,8 +234,12 @@ def is_due(habit: Habit, stats: StreakStats, today: date) -> bool:
     return True
 
 
-class HabitResponse(CamelModel):
-    """A habit as the API returns it, with its derived `stats` (Phase 2)."""
+class HabitRecord(CamelModel):
+    """
+    The STORED habit, without anything derived. Phase 4's change feed sends
+    this (GET /sync/changes): a phone syncs facts and computes or fetches the
+    derived numbers itself.
+    """
 
     id: uuid.UUID
     title: str
@@ -253,30 +257,42 @@ class HabitResponse(CamelModel):
     version: int
     created_at: datetime
     updated_at: datetime
-    stats: HabitStats
 
     @classmethod
-    def of(cls, habit: Habit, stats: HabitStats) -> "HabitResponse":
+    def fields_of(cls, habit: Habit) -> dict:
         """
         Built by hand because `schedule` doesn't exist on the model (it's
         three columns). Everything else is copied by name.
         """
-        return cls(
-            id=habit.id,
-            title=habit.title,
-            description=habit.description,
-            category=habit.category,
-            schedule=schedule_of(habit),
-            target_per_day=habit.target_per_day,
-            color=habit.color,
-            icon=habit.icon,
-            reminder_enabled=habit.reminder_enabled,
-            reminder_time=habit.reminder_time,
-            start_date=habit.start_date,
-            is_archived=habit.is_archived,
-            archived_at=habit.archived_at,
-            version=habit.version,
-            created_at=habit.created_at,
-            updated_at=habit.updated_at,
-            stats=stats,
-        )
+        return {
+            "id": habit.id,
+            "title": habit.title,
+            "description": habit.description,
+            "category": habit.category,
+            "schedule": schedule_of(habit),
+            "target_per_day": habit.target_per_day,
+            "color": habit.color,
+            "icon": habit.icon,
+            "reminder_enabled": habit.reminder_enabled,
+            "reminder_time": habit.reminder_time,
+            "start_date": habit.start_date,
+            "is_archived": habit.is_archived,
+            "archived_at": habit.archived_at,
+            "version": habit.version,
+            "created_at": habit.created_at,
+            "updated_at": habit.updated_at,
+        }
+
+    @classmethod
+    def of(cls, habit: Habit) -> "HabitRecord":
+        return cls(**cls.fields_of(habit))
+
+
+class HabitResponse(HabitRecord):
+    """A habit as the API returns it: the stored fields + its derived `stats` (Phase 2)."""
+
+    stats: HabitStats
+
+    @classmethod
+    def of(cls, habit: Habit, stats: HabitStats) -> "HabitResponse":  # type: ignore[override]
+        return cls(**HabitRecord.fields_of(habit), stats=stats)

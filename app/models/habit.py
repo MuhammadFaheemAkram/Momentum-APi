@@ -42,6 +42,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     SmallInteger,
     String,
     Time,
@@ -75,11 +76,15 @@ class Habit(SyncColumnsMixin, TimestampMixin, Base):
         ),
         CheckConstraint("target_per_day BETWEEN 1 AND 100", name="target_per_day_range"),
         CheckConstraint("NOT reminder_enabled OR reminder_time IS NOT NULL", name="reminder_needs_time"),
+        # Phase 4: "my rows changed since version N" (GET /sync/changes). The
+        # same index also serves every "my rows" query (user_id is its first
+        # column), so the old single-column user_id index was dropped.
+        Index("ix_habits_user_id_version", "user_id", "version"),
     )
 
     # No default: the CLIENT sends the id (see above).
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
 
     title: Mapped[str] = mapped_column(String(100))
     description: Mapped[str] = mapped_column(String(500), default="", server_default="")

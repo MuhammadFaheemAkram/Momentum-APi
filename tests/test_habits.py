@@ -48,7 +48,9 @@ async def test_put_creates_with_the_clients_id(user_client):
     body = response.json()
     assert body["id"] == str(habit_id)  # the PHONE's id, kept as is
     assert body["schedule"] == {"kind": "DAILY"}
-    assert body["version"] == 1
+    # Phase 4: versions come from the user's change counter, shared by all
+    # their rows. The settings row (created at sign-up) took 1, so this is 2.
+    assert body["version"] == 2
     assert (body["reminderEnabled"], body["reminderTime"], body["isArchived"]) == (False, None, False)
     assert "currentStreak" not in body  # derived values arrive in Phase 2, never stored
 
@@ -61,19 +63,19 @@ async def test_the_same_put_twice_changes_nothing(user_client):
     second = await put(user_client, habit_id)
 
     assert second.status_code == 200
-    assert second.json()["version"] == 1
+    assert second.json()["version"] == first.json()["version"]
     assert second.json()["updatedAt"] == first.json()["updatedAt"]
 
 
 async def test_a_real_change_bumps_the_version(user_client):
     habit_id = uuid.uuid4()
-    await put(user_client, habit_id)
+    created = (await put(user_client, habit_id)).json()
 
     response = await put(user_client, habit_id, title="Drink 2 litres")
 
     assert response.status_code == 200
     assert response.json()["title"] == "Drink 2 litres"
-    assert response.json()["version"] == 2
+    assert response.json()["version"] == created["version"] + 1
 
 
 async def test_put_replaces_the_whole_habit(user_client):
@@ -131,24 +133,30 @@ async def test_two_identical_puts_at_the_same_moment(user_client, monkeypatch):
     responses = await asyncio.gather(put(user_client, habit_id), put(user_client, habit_id))
 
     assert sorted(r.status_code for r in responses) == [200, 201]
-    assert {r.json()["version"] for r in responses} == {1}
+    assert len({r.json()["version"] for r in responses}) == 1  # the replace changed nothing
 
 
 async def test_writes_to_one_habit_take_turns(user_client):
     """Two different edits at once: the row lock orders them, so no version is used twice."""
     habit_id = uuid.uuid4()
-    await put(user_client, habit_id)
+    created = (await put(user_client, habit_id)).json()
 
     responses = await asyncio.gather(put(user_client, habit_id, title="A"), put(user_client, habit_id, title="B"))
 
-    assert sorted(r.json()["version"] for r in responses) == [2, 3]
+    first = created["version"]
+    assert sorted(r.json()["version"] for r in responses) == [first + 1, first + 2]
 
 
-async def test_the_lost_update_known_gap(user_client):
+async def test_without_if_match_the_last_write_wins(user_client):
     """
-    KNOWN GAP, fixed in Phase 4 (If-Match -> 412) and Phase 5 (merge):
-    the tablet replaces the habit with its OLD title and the phone's rename
-    disappears, without any error. Nothing says which version the tablet saw.
+    Phase 1's "lost update": the tablet replaces the habit with its OLD title
+    and the phone's rename disappears, without any error, because nothing in
+    the request says which version the tablet saw.
+
+    Still true for a client that sends NO If-Match (Swagger, simple clients).
+    Phase 4's fix is opt-in: with If-Match the same PUT gets 412
+    (tests/test_conditional.py::test_the_lost_update_is_now_refused).
+    Phase 5's sync merges the two edits field by field.
     """
     habit_id = uuid.uuid4()
     await put(user_client, habit_id, title="Walk")  # both devices now have version 1
@@ -294,25 +302,26 @@ async def test_another_users_id_is_refused(user_client, other_client):
 
 async def test_patch_changes_only_the_sent_fields(user_client):
     habit_id = uuid.uuid4()
-    await put(user_client, habit_id, description="With lemon")
+    created = (await put(user_client, habit_id, description="With lemon")).json()
 
     response = await user_client.patch(f"{HABITS}/{habit_id}", json={"title": "Water"})
 
     body = response.json()
-    assert (body["title"], body["description"], body["version"]) == ("Water", "With lemon", 2)
+    assert (body["title"], body["description"]) == ("Water", "With lemon")
+    assert body["version"] > created["version"]
 
 
 async def test_patch_validates_the_result_not_just_the_patch(user_client):
     """{"reminderEnabled": true} is fine on its own, but this habit has no reminder time."""
     habit_id = uuid.uuid4()
-    await put(user_client, habit_id)
+    created = (await put(user_client, habit_id)).json()
 
     response = await user_client.patch(f"{HABITS}/{habit_id}", json={"reminderEnabled": True})
 
     assert response.status_code == 422
     assert response.json()["code"] == "VALIDATION_ERROR"
     assert "reminderTime is required" in response.json()["errors"][0]["message"]
-    assert (await user_client.get(f"{HABITS}/{habit_id}")).json()["version"] == 1  # nothing saved
+    assert (await user_client.get(f"{HABITS}/{habit_id}")).json()["version"] == created["version"]  # nothing saved
 
 
 async def test_patch_replaces_the_schedule_as_a_whole(user_client):
@@ -341,11 +350,11 @@ async def test_patch_null_clears_the_reminder_time_only_when_allowed(user_client
 
 async def test_a_patch_that_changes_nothing_keeps_the_version(user_client):
     habit_id = uuid.uuid4()
-    await put(user_client, habit_id)
+    created = (await put(user_client, habit_id)).json()
 
     response = await user_client.patch(f"{HABITS}/{habit_id}", json={"title": "Drink water", "category": "HEALTH"})
 
-    assert response.json()["version"] == 1
+    assert response.json()["version"] == created["version"]
 
 
 # ------------------------------------------------------------ archive
@@ -374,7 +383,7 @@ async def test_staying_archived_keeps_the_original_time(user_client):
     again = await put(user_client, habit_id, isArchived=True)
 
     assert again.json()["archivedAt"] == first.json()["archivedAt"]
-    assert again.json()["version"] == 1
+    assert again.json()["version"] == first.json()["version"]
 
 
 # ------------------------------------------------------------ delete (tombstones)
@@ -382,7 +391,7 @@ async def test_staying_archived_keeps_the_original_time(user_client):
 
 async def test_delete_leaves_a_tombstone(user_client):
     habit_id = uuid.uuid4()
-    await put(user_client, habit_id)
+    created = (await put(user_client, habit_id)).json()
 
     response = await user_client.delete(f"{HABITS}/{habit_id}")
 
@@ -395,19 +404,21 @@ async def test_delete_leaves_a_tombstone(user_client):
     async with TestSessionLocal() as session:
         row = await session.get(Habit, habit_id)
     assert row.deleted_at is not None
-    assert row.version == 2
+    assert row.version > created["version"]  # the delete is a change: it gets a new version
 
 
 async def test_delete_twice_is_fine(user_client):
     habit_id = uuid.uuid4()
     await put(user_client, habit_id)
     await user_client.delete(f"{HABITS}/{habit_id}")
+    async with TestSessionLocal() as session:
+        after_first_delete = (await session.get(Habit, habit_id)).version
 
     again = await user_client.delete(f"{HABITS}/{habit_id}")
 
     assert again.status_code == 204
     async with TestSessionLocal() as session:
-        assert (await session.get(Habit, habit_id)).version == 2  # no new version for a no-op
+        assert (await session.get(Habit, habit_id)).version == after_first_delete  # no new version for a no-op
 
 
 async def test_a_deleted_habit_cant_be_brought_back(user_client):

@@ -14,13 +14,14 @@ the chain (database session -> current user -> service) for each request.
 
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Header
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError, UnauthorizedError
+from app.core.http_cache import IfMatch, parse_if_match
 from app.core.security import InvalidTokenError, decode_access_token
 from app.models import User
 from app.repositories import UserRepository
@@ -33,6 +34,7 @@ from app.services import (
     RoutineService,
     SearchService,
     SettingsService,
+    SyncService,
 )
 
 # "An AsyncSession, created by get_db()".
@@ -67,6 +69,22 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+async def get_if_match(
+    if_match: Annotated[
+        str | None,
+        Header(
+            alias="If-Match",
+            description='Phase 4: the `version` you edited, quoted ("12"). Stale -> 412. "*" = must exist.',
+        ),
+    ] = None,
+) -> IfMatch | None:
+    """The If-Match header, parsed (app/core/http_cache.py). None = no check."""
+    return parse_if_match(if_match)
+
+
+IfMatchHeader = Annotated[IfMatch | None, Depends(get_if_match)]
 
 
 # ------------------------------------------------------------------ services
@@ -104,6 +122,10 @@ async def get_search_service(db: DbSession, user: CurrentUser) -> SearchService:
     return SearchService(db, user)
 
 
+async def get_sync_service(db: DbSession, user: CurrentUser) -> SyncService:
+    return SyncService(db, user)
+
+
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 SettingsServiceDep = Annotated[SettingsService, Depends(get_settings_service)]
 HabitServiceDep = Annotated[HabitService, Depends(get_habit_service)]
@@ -112,3 +134,4 @@ RoutineServiceDep = Annotated[RoutineService, Depends(get_routine_service)]
 GoalServiceDep = Annotated[GoalService, Depends(get_goal_service)]
 AchievementServiceDep = Annotated[AchievementService, Depends(get_achievement_service)]
 SearchServiceDep = Annotated[SearchService, Depends(get_search_service)]
+SyncServiceDep = Annotated[SyncService, Depends(get_sync_service)]

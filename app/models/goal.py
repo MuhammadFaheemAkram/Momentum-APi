@@ -25,7 +25,7 @@ check-ins on read (app/services/goal_service.py), like streaks.
 import uuid
 from datetime import date
 
-from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Integer, String
+from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, SyncColumnsMixin, TimestampMixin
@@ -40,10 +40,11 @@ class Goal(SyncColumnsMixin, TimestampMixin, Base):
         # A habit exactly when the mode is HABIT. Both sides are plain
         # booleans (never NULL), so the NULL trap from habits can't happen.
         CheckConstraint("(mode = 'HABIT') = (habit_id IS NOT NULL)", name="habit_matches_mode"),
+        Index("ix_goals_user_id_version", "user_id", "version"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)  # from the client
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     title: Mapped[str] = mapped_column(String(100))
     description: Mapped[str] = mapped_column(String(500), default="", server_default="")
     period: Mapped[GoalPeriod] = mapped_column(Enum(GoalPeriod, name="goal_period"))
@@ -59,9 +60,12 @@ class GoalProgress(SyncColumnsMixin, TimestampMixin, Base):
 
     __tablename__ = "goal_progress"
 
-    __table_args__ = (CheckConstraint("count BETWEEN 0 AND 100000", name="count_range"),)
+    __table_args__ = (
+        CheckConstraint("count BETWEEN 0 AND 100000", name="count_range"),
+        Index("ix_goal_progress_user_id_version", "user_id", "version"),
+    )
 
     goal_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("goals.id", ondelete="CASCADE"), primary_key=True)
     period_start: Mapped[date] = mapped_column(Date, primary_key=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     count: Mapped[int] = mapped_column(Integer)

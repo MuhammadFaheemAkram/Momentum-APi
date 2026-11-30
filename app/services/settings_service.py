@@ -14,6 +14,7 @@ from datetime import date
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.http_cache import IfMatch, check_if_match
 from app.core.local_time import local_today
 from app.models import User, UserSettings
 from app.schemas.settings import SettingsResponse, SettingsUpdate
@@ -46,9 +47,9 @@ class SettingsService:
     async def get(self) -> SettingsResponse:
         return SettingsResponse.model_validate(await self._load())
 
-    async def update(self, data: SettingsUpdate) -> SettingsResponse:
+    async def update(self, data: SettingsUpdate, if_match: IfMatch | None = None) -> SettingsResponse:
         row = await self._load(for_update=True)
-        changed = False
+        check_if_match(if_match, row.version)
         # Only fields that were SENT (model_fields_set); a null is ignored.
         #
         # NOT data.model_dump(exclude_unset=True): model_dump SERIALIZES, so
@@ -61,9 +62,8 @@ class SettingsService:
                 continue
             if getattr(row, field) != value:
                 setattr(row, field, value)
-                changed = True
-        if changed:
-            row.version = row.version + 1
+        # The version moves only if a value really changed: the before_flush
+        # hook checks that (app/core/versions.py).
         await self.db.commit()
         return SettingsResponse.model_validate(row)
 

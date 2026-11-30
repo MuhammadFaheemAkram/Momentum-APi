@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.versions import next_version
 from app.models import Habit
 
 
@@ -58,6 +59,8 @@ class HabitRepository:
         Android analogy: Room's @Insert(onConflict = IGNORE), except the
         database tells us whether it inserted.
         """
+        # Phase 4: a Core INSERT skips the flush hook, so it takes its version itself.
+        values = {**values, "version": await next_version(self.db, values["user_id"])}
         statement = insert(Habit).values(**values).on_conflict_do_nothing(index_elements=["id"]).returning(Habit)
         # execution_options: load the returned row as a proper ORM object in this session.
         result = await self.db.scalars(statement, execution_options={"populate_existing": True})

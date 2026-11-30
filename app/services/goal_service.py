@@ -23,6 +23,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
+from app.core.http_cache import IfMatch, check_if_match
 from app.core.exceptions import BusinessRuleError, NotFoundError
 from app.domain.periods import window
 from app.models import Goal, GoalMode, GoalPeriod, GoalProgress, Habit, User
@@ -79,7 +80,9 @@ class GoalService:
         goal = owned_and_alive(await self.db.get(Goal, goal_id), self.user, "Goal")
         return (await self._respond([goal]))[0]
 
-    async def put(self, goal_id: uuid.UUID, data: GoalPut) -> tuple[GoalResponse, bool]:
+    async def put(
+        self, goal_id: uuid.UUID, data: GoalPut, if_match: IfMatch | None = None
+    ) -> tuple[GoalResponse, bool]:
         if data.habit_id is not None:
             check_linked_habit(await self.db.get(Habit, data.habit_id), self.user, "habitId")
         values = {
@@ -93,24 +96,26 @@ class GoalService:
         goal = await self.goals.get_for_update(goal_id)
         created = False
         if goal is None:
-            goal = await self.goals.insert_if_absent({"id": goal_id, "user_id": self.user.id, "version": 1, **values})
+            check_if_match(if_match, None)
+            goal = await self.goals.insert_if_absent({"id": goal_id, "user_id": self.user.id, **values})
             created = goal is not None
             if goal is None:
                 goal = await self.goals.get_for_update(goal_id)
         if not created:
             check_id_is_mine(goal, self.user)
             owned_and_alive(goal, self.user, "Goal")
+            check_if_match(if_match, goal.version)
             apply(goal, values)
         await self.db.commit()
         return (await self._respond([goal]))[0], created
 
-    async def delete(self, goal_id: uuid.UUID) -> None:
+    async def delete(self, goal_id: uuid.UUID, if_match: IfMatch | None = None) -> None:
         goal = await self.goals.get_for_update(goal_id)
         if goal is None or goal.user_id != self.user.id:
             raise NotFoundError("Goal not found.")
         if goal.deleted_at is None:
-            goal.deleted_at = clock.utc_now()
-            goal.version = goal.version + 1
+            check_if_match(if_match, goal.version)
+            goal.deleted_at = clock.utc_now()  # the version comes from app/core/versions.py
         await self.db.commit()
 
     async def set_progress(self, goal_id: uuid.UUID, data: GoalProgressPut) -> GoalResponse:
@@ -126,7 +131,7 @@ class GoalService:
         row = await self.db.get(GoalProgress, (goal.id, period_start), populate_existing=True)
         if row is None:
             self.db.add(
-                GoalProgress(goal_id=goal.id, period_start=period_start, user_id=self.user.id, count=data.count, version=1)
+                GoalProgress(goal_id=goal.id, period_start=period_start, user_id=self.user.id, count=data.count)
             )
         else:
             revive_or_apply(row, {"count": data.count})

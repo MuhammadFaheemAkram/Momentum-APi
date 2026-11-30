@@ -4,7 +4,7 @@ synced table (routines, routine items, goals; later phases reuse it).
 
     get_for_update(id)       the row with this id (any owner, tombstones too), locked
     insert_if_absent(values) INSERT ... ON CONFLICT DO NOTHING RETURNING *
-    apply(row, values)       copy what differs; version + 1 only if something did
+    apply(row, values)       copy what differs (the version: app/core/versions.py)
 
 HabitRepository (Phase 1) is the same idea written out for one table; it
 stays as it is, with its long explanations. This is the generic version.
@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.versions import next_version
 from app.models.base import Base
 
 ModelT = TypeVar("ModelT", bound=Base)
@@ -40,21 +41,29 @@ class SyncedRepository(Generic[ModelT]):
         return (await self.db.scalars(statement)).first()
 
     async def insert_if_absent(self, values: dict) -> ModelT | None:
-        """None = a row with this id appeared first (a retry racing itself)."""
+        """
+        None = a row with this id appeared first (a retry racing itself).
+        A Core INSERT skips the flush hook, so it takes its version itself.
+        (If the INSERT then does nothing, that number is simply unused: gaps
+        are harmless, see app/core/versions.py.)
+        """
+        values = {**values, "version": await next_version(self.db, values["user_id"])}
         statement = insert(self.model).values(**values).on_conflict_do_nothing(index_elements=["id"]).returning(self.model)
         result = await self.db.scalars(statement, execution_options={"populate_existing": True})
         return result.first()
 
 
 def apply(row, values: dict) -> bool:
-    """Copy the values that differ onto `row`; bump its version if any did. Returns "changed?"."""
+    """
+    Copy the values that differ onto `row`. Returns "changed?". A changed row
+    gets its new version at flush time, from the user's change counter
+    (app/core/versions.py).
+    """
     changed = False
     for column, value in values.items():
         if getattr(row, column) != value:
             setattr(row, column, value)
             changed = True
-    if changed:
-        row.version = row.version + 1
     return changed
 
 
@@ -68,7 +77,6 @@ def revive_or_apply(row, values: dict) -> bool:
         row.deleted_at = None
         for column, value in values.items():
             setattr(row, column, value)
-        row.version = row.version + 1
         return True
     apply(row, values)
     return False

@@ -79,7 +79,7 @@ class EntryService:
         created = entry is None or entry.is_deleted
         if entry is None:
             entry = await self.entries.add(
-                HabitEntry(habit_id=habit_id, local_date=local_date, user_id=self.user.id, version=1, **values)
+                HabitEntry(habit_id=habit_id, local_date=local_date, user_id=self.user.id, **values)
             )
         elif entry.is_deleted:
             # The same day again after an undo: the SAME row comes back (the
@@ -87,15 +87,13 @@ class EntryService:
             entry.deleted_at = None
             for field, value in values.items():
                 setattr(entry, field, value)
-            entry.version = entry.version + 1
         else:
-            changed = False
+            # Only values that differ are set. Phase 4: the new version comes
+            # from the per-user counter, automatically, and only if something
+            # really changed (app/core/versions.py).
             for field, value in values.items():
                 if getattr(entry, field) != value:
                     setattr(entry, field, value)
-                    changed = True
-            if changed:
-                entry.version = entry.version + 1
 
         # Phase 3: the rules engine, in THIS transaction (app/services/achievement_service.py).
         await self.db.flush()  # send the entry first, so the engine's queries see it
@@ -116,7 +114,6 @@ class EntryService:
             raise NotFoundError("Nothing was recorded for this habit on that day.")
         if not entry.is_deleted:
             entry.deleted_at = clock.utc_now()
-            entry.version = entry.version + 1
         await self.db.commit()
 
     # ----------------------------------------------------------------- reads

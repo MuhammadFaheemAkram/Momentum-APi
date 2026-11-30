@@ -5,7 +5,7 @@ New feature later? Add its router file and one include_router line here.
 
 from fastapi import APIRouter
 
-from app.api.routes import achievements, auth, entries, goals, habits, routines, search, settings, today
+from app.api.routes import achievements, auth, entries, goals, habits, routines, search, settings, sync, today
 
 api_router = APIRouter()
 api_router.include_router(auth.router)
@@ -17,3 +17,4 @@ api_router.include_router(routines.router)
 api_router.include_router(goals.router)
 api_router.include_router(achievements.router)
 api_router.include_router(search.router)
+api_router.include_router(sync.router)

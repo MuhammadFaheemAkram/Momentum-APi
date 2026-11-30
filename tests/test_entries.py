@@ -43,7 +43,7 @@ async def test_a_tick_records_the_day_and_returns_the_new_streak(user_client):
 
     assert response.status_code == 201
     body = response.json()
-    assert body["entry"] == body["entry"] | {"localDate": "2026-11-30", "status": "DONE", "count": 1, "version": 1}
+    assert body["entry"] == body["entry"] | {"localDate": "2026-11-30", "status": "DONE", "count": 1}
     stats = body["habit"]["stats"]
     assert (stats["currentStreak"], stats["streakUnit"], stats["asOf"]) == (3, "DAYS", "2026-11-30")
     assert stats["completedToday"] is True
@@ -59,17 +59,17 @@ async def test_count_defaults_to_the_daily_target(user_client):
     assert full["habit"]["stats"]["completedToday"] is True
     assert partial["entry"]["count"] == 3
     assert partial["habit"]["stats"]["completedToday"] is False  # 3 of 8 glasses
-    assert partial["entry"]["version"] == 2
+    assert partial["entry"]["version"] > full["entry"]["version"]
 
 
 async def test_the_same_check_in_twice_changes_nothing(user_client):
     habit_id = await make_habit(user_client)
-    await check_in(user_client, habit_id, "2026-11-30", note="with lemon")
+    first = await check_in(user_client, habit_id, "2026-11-30", note="with lemon")
 
     again = await check_in(user_client, habit_id, "2026-11-30", note="with lemon")
 
     assert again.status_code == 200
-    assert again.json()["entry"]["version"] == 1
+    assert again.json()["entry"]["version"] == first.json()["entry"]["version"]
 
 
 async def test_two_phones_tick_the_same_day_at_once(user_client, monkeypatch):
@@ -156,7 +156,7 @@ async def test_ownership_and_deleted_habits(user_client, other_client):
 
 async def test_undo_leaves_a_tombstone_and_the_same_day_can_come_back(user_client):
     habit_id = await make_habit(user_client)
-    await check_in(user_client, habit_id, "2026-11-30")
+    ticked = (await check_in(user_client, habit_id, "2026-11-30")).json()["entry"]["version"]
 
     undo = await user_client.delete(f"{HABITS}/{habit_id}/entries/2026-11-30")
     again = await user_client.delete(f"{HABITS}/{habit_id}/entries/2026-11-30")
@@ -165,11 +165,11 @@ async def test_undo_leaves_a_tombstone_and_the_same_day_can_come_back(user_clien
     assert (await user_client.get(f"{HABITS}/{habit_id}")).json()["stats"]["todayStatus"] is None
     async with TestSessionLocal() as session:
         row = await session.get(HabitEntry, (uuid.UUID(habit_id), date(2026, 11, 30)))
-    assert row.deleted_at is not None and row.version == 2
+    assert row.deleted_at is not None and row.version > ticked
 
     revived = await check_in(user_client, habit_id, "2026-11-30")
     assert revived.status_code == 201  # a new check-in for the user...
-    assert revived.json()["entry"]["version"] == 3  # ...on the SAME row, newer version
+    assert revived.json()["entry"]["version"] > row.version  # ...on the SAME row, newer version
 
 
 async def test_undo_of_nothing_is_404(user_client):

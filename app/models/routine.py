@@ -21,7 +21,7 @@ forever). Per-day checks reset by themselves: tomorrow has no rows yet.
 import uuid
 from datetime import date
 
-from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, String
+from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, SyncColumnsMixin, TimestampMixin
@@ -30,9 +30,10 @@ from app.models.enums import RoutinePeriod
 
 class Routine(SyncColumnsMixin, TimestampMixin, Base):
     __tablename__ = "routines"
+    __table_args__ = (Index("ix_routines_user_id_version", "user_id", "version"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)  # from the client
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     title: Mapped[str] = mapped_column(String(100))
     description: Mapped[str] = mapped_column(String(500), default="", server_default="")
     period: Mapped[RoutinePeriod] = mapped_column(Enum(RoutinePeriod, name="routine_period"))
@@ -45,11 +46,12 @@ class RoutineItem(SyncColumnsMixin, TimestampMixin, Base):
         # The same rule as is_valid_rank(): base-62 digits, not ending in "0".
         # `~` is PostgreSQL's regular-expression match.
         CheckConstraint("rank ~ '^[0-9A-Za-z]*[1-9A-Za-z]$'", name="rank_format"),
+        Index("ix_routine_items_user_id_version", "user_id", "version"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)  # from the client
     routine_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("routines.id", ondelete="CASCADE"), index=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     title: Mapped[str] = mapped_column(String(100))
 
     # COLLATE "C" = compare byte by byte. The database's default collation
@@ -67,7 +69,8 @@ class RoutineCheck(SyncColumnsMixin, TimestampMixin, Base):
     """One ticked item on one LOCAL day. Unticking = tombstone."""
 
     __tablename__ = "routine_checks"
+    __table_args__ = (Index("ix_routine_checks_user_id_version", "user_id", "version"),)
 
     item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("routine_items.id", ondelete="CASCADE"), primary_key=True)
     local_date: Mapped[date] = mapped_column(Date, primary_key=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))

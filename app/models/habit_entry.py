@@ -32,7 +32,7 @@ same day brings the same row back).
 import uuid
 from datetime import date
 
-from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, SmallInteger, String
+from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Index, SmallInteger, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, SyncColumnsMixin, TimestampMixin
@@ -49,12 +49,16 @@ class HabitEntry(SyncColumnsMixin, TimestampMixin, Base):
             "(status = 'DONE' AND count BETWEEN 1 AND 1000) OR (status = 'SKIPPED' AND count = 0)",
             name="count_matches_status",
         ),
+        # Phase 4: "my rows changed since version N" (GET /sync/changes). The
+        # same index also serves every "my rows" query (user_id is its first
+        # column), so the old single-column user_id index was dropped.
+        Index("ix_habit_entries_user_id_version", "user_id", "version"),
     )
 
     habit_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("habits.id", ondelete="CASCADE"), primary_key=True)
     local_date: Mapped[date] = mapped_column(Date, primary_key=True)
 
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
 
     status: Mapped[EntryStatus] = mapped_column(Enum(EntryStatus, name="entry_status"))
     count: Mapped[int] = mapped_column(SmallInteger)

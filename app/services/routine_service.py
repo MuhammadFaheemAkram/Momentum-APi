@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
+from app.core.http_cache import IfMatch, check_if_match
 from app.core.exceptions import ConflictError, NotFoundError
 from app.domain.ranks import rank_between
 from app.models import Habit, Routine, RoutineCheck, RoutineItem, User
@@ -64,13 +65,16 @@ class RoutineService:
 
     # ------------------------------------------------------------- routines
 
-    async def put(self, routine_id: uuid.UUID, data: RoutinePut) -> tuple[RoutineResponse, bool]:
+    async def put(
+        self, routine_id: uuid.UUID, data: RoutinePut, if_match: IfMatch | None = None
+    ) -> tuple[RoutineResponse, bool]:
         values = {"title": data.title, "description": data.description, "period": data.period}
         routine = await self.routines.get_for_update(routine_id)
         created = False
         if routine is None:
+            check_if_match(if_match, None)
             routine = await self.routines.insert_if_absent(
-                {"id": routine_id, "user_id": self.user.id, "version": 1, **values}
+                {"id": routine_id, "user_id": self.user.id, **values}
             )
             created = routine is not None
             if routine is None:  # a retry racing itself: continue as a replace
@@ -78,24 +82,26 @@ class RoutineService:
         if not created:
             check_id_is_mine(routine, self.user)
             owned_and_alive(routine, self.user, "Routine")
+            check_if_match(if_match, routine.version)
             apply(routine, values)
         await self.db.commit()
         return (await self._respond([routine]))[0], created
 
-    async def delete(self, routine_id: uuid.UUID) -> None:
+    async def delete(self, routine_id: uuid.UUID, if_match: IfMatch | None = None) -> None:
         routine = await self.routines.get_for_update(routine_id)
         if routine is None or routine.user_id != self.user.id:
             raise NotFoundError("Routine not found.")
         if routine.deleted_at is None:
+            check_if_match(if_match, routine.version)
             routine.deleted_at = clock.utc_now()
-            routine.version = routine.version + 1
         await self.db.commit()
 
     # ---------------------------------------------------------------- items
 
     async def put_item(
-        self, routine_id: uuid.UUID, item_id: uuid.UUID, data: RoutineItemPut
+        self, routine_id: uuid.UUID, item_id: uuid.UUID, data: RoutineItemPut, if_match: IfMatch | None = None
     ) -> tuple[RoutineResponse, bool]:
+        """If-Match here is the ITEM's version (the routine's has its own)."""
         routine = await self._lock_routine(routine_id)
         if data.linked_habit_id is not None:
             check_linked_habit(await self.db.get(Habit, data.linked_habit_id), self.user, "linkedHabitId")
@@ -107,13 +113,13 @@ class RoutineService:
 
         created = False
         if item is None:
+            check_if_match(if_match, None)
             rank = data.rank or rank_between(await self._last_rank(routine.id), None)
             item = await self.items.insert_if_absent(
                 {
                     "id": item_id,
                     "routine_id": routine.id,
                     "user_id": self.user.id,
-                    "version": 1,
                     **values,
                     "rank": rank,
                 }
@@ -125,6 +131,7 @@ class RoutineService:
             check_id_is_mine(item, self.user)
             self._check_item_belongs(item, routine)
             owned_and_alive(item, self.user, "Item")
+            check_if_match(if_match, item.version)
             apply(item, values)
         await self.db.commit()
         return (await self._respond([routine]))[0], created
@@ -136,7 +143,6 @@ class RoutineService:
             raise NotFoundError("Item not found.")
         if item.deleted_at is None:
             item.deleted_at = clock.utc_now()
-            item.version = item.version + 1
         await self.db.commit()
 
     async def move_item(self, routine_id: uuid.UUID, item_id: uuid.UUID, data: RoutineItemMove) -> RoutineResponse:
@@ -178,7 +184,7 @@ class RoutineService:
         item = await self._live_item(routine, item_id)
         row = await self.db.get(RoutineCheck, (item.id, day), populate_existing=True)
         if row is None:
-            self.db.add(RoutineCheck(item_id=item.id, local_date=day, user_id=self.user.id, version=1))
+            self.db.add(RoutineCheck(item_id=item.id, local_date=day, user_id=self.user.id))
             created = True
         else:
             created = revive_or_apply(row, {})
@@ -191,7 +197,6 @@ class RoutineService:
         row = await self.db.get(RoutineCheck, (item.id, day), populate_existing=True)
         if row is not None and row.deleted_at is None:
             row.deleted_at = clock.utc_now()
-            row.version = row.version + 1
         # Unticking a day that wasn't ticked is fine: the result is the same.
         await self.db.commit()
 

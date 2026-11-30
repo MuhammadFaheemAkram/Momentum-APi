@@ -5,6 +5,7 @@ Base.metadata, which Alembic and the tests need.
 
 from app.models.achievement import AchievementDefinition, UserAchievement
 from app.models.base import Base
+from app.models.change_counter import UserChangeCounter
 from app.models.enums import EntryStatus, GoalMode, GoalPeriod, HabitCategory, RoutinePeriod, ScheduleKind
 from app.models.goal import Goal, GoalProgress
 from app.models.habit import Habit
@@ -35,5 +36,12 @@ __all__ = [
     "ScheduleKind",
     "User",
     "UserAchievement",
+    "UserChangeCounter",
     "UserSettings",
 ]
+
+# Phase 4: the before_flush hook that stamps versions (app/core/versions.py).
+# Registered here because every part of the app (API, scripts, tests) imports app.models.
+from app.core.versions import register_version_hook  # noqa: E402
+
+register_version_hook()

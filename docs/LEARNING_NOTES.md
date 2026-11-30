@@ -348,3 +348,87 @@ The value is a bound parameter, so there's no SQL injection. But `%` and `_` are
 ### 29. A generic repository
 
 Phase 1's create-or-replace (lock, insert-if-absent, ownership, tombstone, version bump on real change) now exists once, as `SyncedRepository[Model]` (`app/repositories/synced_repository.py`), for routines, items and goals. Kotlin: `class SyncedDao<T : SyncedEntity>`.
+
+---
+
+## Phase 4: Sync I
+
+### 30. A change feed: one cursor per device
+
+Every synced row carries `version` and `deleted_at` (Phase 1). In Phase 4 the version becomes **one growing number per user, across all tables**. A phone then needs to remember one value:
+
+```text
+GET /sync/changes?since=0     → everything (a new device), page by page
+GET /sync/changes?since=549   → only what changed after 549, deletions included
+```
+
+The phone applies the changes to its local database (Room / SwiftData) and stores `nextSince`. Records are **stored facts** only; derived numbers (streaks, goal progress) are computed or fetched separately.
+
+### 31. The commit-order gap
+
+A global sequence (or a timestamp) gives numbers when a transaction **asks** for one, but rows become visible when it **commits**:
+
+```text
+A: nextval → 41 (slow)     B: nextval → 42, commit     phone: sees 42, remembers 42
+A: commit 41               phone: "since 42" → 41 never arrives
+```
+
+`tests/test_commit_order_gap.py` reproduces it with two real transactions. It's a classic bug in hand-made sync and in "updated_at > last_sync" APIs.
+
+### 32. The fix: a counter row locked until commit
+
+```sql
+INSERT INTO user_change_counters (user_id, last_version) VALUES (:u, 1)
+ON CONFLICT (user_id) DO UPDATE SET last_version = user_change_counters.last_version + 1
+RETURNING last_version
+```
+
+The UPDATE locks the user's counter row until the transaction ends, so the next writer of the same user **waits** and gets the next number only after the first one committed. Versions are therefore given out in commit order. The test shows the second writer still waiting 0.3 s later.
+
+- Cost: one user's writes take turns (milliseconds; fine for one person's devices). Different users never wait.
+- Gaps (a rolled-back transaction "used" a number) are harmless; out-of-order commits are not.
+- Alternatives you'll meet: a global lock (simple, slow), or reading only up to the oldest still-open transaction (what PostgreSQL's logical replication effectively does).
+
+### 33. One rule, applied automatically: `before_flush`
+
+SQLAlchemy calls a `before_flush` hook just before it writes. `stamp_versions` gives every new row and every **really changed** row (`session.is_modified`) its next version. Services no longer touch `version`, so nobody can forget it. Core `INSERT ... ON CONFLICT` statements skip the flush and call `next_version()` explicitly.
+
+Kotlin analogy: an OkHttp interceptor or a Room `@TypeConverter`: one place that applies a rule to everything passing through.
+
+### 34. A data migration that renumbers
+
+Old rows had per-row versions (many rows at "1"). Paging with `version > since LIMIT n` breaks on ties (a page border inside a group of equal versions skips rows). The migration renumbers each user's rows 1..N with `row_number() OVER (PARTITION BY user_id ORDER BY updated_at, table, key)`, deterministic thanks to the tie-breakers, then starts each counter after the maximum.
+
+### 35. Isolation levels: READ COMMITTED vs REPEATABLE READ
+
+- **READ COMMITTED** (PostgreSQL's default): each **statement** sees the latest commits.
+- **REPEATABLE READ**: the whole **transaction** sees one snapshot.
+
+The feed runs 9 queries (counter + 8 tables). Under READ COMMITTED, a commit between them could put a version into the counter that the table queries ran too early to see. `nextSince` would then jump over it. One snapshot makes them agree.
+
+`SET TRANSACTION ISOLATION LEVEL ...` must be the first statement of a transaction, so the service commits the login check's transaction first.
+
+### 36. Merging pages from several tables
+
+Take `LIMIT n + 1` from **each** table (one table alone may fill the page), merge, sort by version, cut to n. If anything was left over, `hasMore` is true. Because versions are unique per user, "the last version in this page" is an exact keyset cursor. When nothing is left, `nextSince` = the counter, so trailing unused numbers aren't asked about again.
+
+`since` above the counter means the phone knows versions this server never gave out (a restored backup): **409 `SYNC_RESET_REQUIRED`**, start over from 0.
+
+### 37. Two kinds of ETag
+
+| | Read caching | Write precondition |
+| --- | --- | --- |
+| Header | `ETag: W/"5d1c…"`, request `If-None-Match` | request `If-Match: "12"` |
+| Tag | **weak**, a hash of the response body | **strong**, the row's version |
+| Result | **304 Not Modified**, no body | **412 Precondition Failed** if it changed |
+| Why | our reads include derived data (streaks change at midnight with no write) | "only if nobody changed it since I read it" |
+
+RFC 9110: `If-Match` uses strong comparison, so a weak tag can never satisfy it (a malformed or weak `If-Match` fails safely).
+
+OkHttp's cache and URLSession send `If-None-Match` by themselves; `If-Match` is something the app sends on purpose (Retrofit `@Header("If-Match")`).
+
+### 38. Optimistic concurrency closes the lost update
+
+Phase 1's tablet overwrote the phone's rename. With `If-Match: "<version it edited>"` the tablet gets 412 and the current version in `ETag`. It reloads, then retries (Phase 5 will merge automatically).
+
+The check runs **under the row lock** (`SELECT ... FOR UPDATE`), so nothing can change the row between the check and the write. A retried DELETE of an already-deleted row stays 204: the retry's goal is already reached.

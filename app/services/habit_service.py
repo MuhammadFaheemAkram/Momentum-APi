@@ -35,6 +35,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
+from app.core.http_cache import IfMatch, check_if_match
 from app.core.exceptions import AppError, BusinessRuleError, GoneError, IdTakenError, NotFoundError
 from app.models import Habit, ScheduleKind, User
 from app.repositories import HabitRepository
@@ -97,18 +98,24 @@ class HabitService:
 
     # ---------------------------------------------------------------- writes
 
-    async def put(self, habit_id: uuid.UUID, data: HabitPut) -> tuple[HabitResponse, bool]:
-        """Create or replace. Returns (the habit, True if it was created)."""
+    async def put(
+        self, habit_id: uuid.UUID, data: HabitPut, if_match: IfMatch | None = None
+    ) -> tuple[HabitResponse, bool]:
+        """
+        Create or replace. Returns (the habit, True if it was created).
+        Phase 4: with If-Match, only if the stored version is the one the
+        client edited (app/core/http_cache.py); a new id never matches.
+        """
         await self._check_start_date(data.start_date)
         values = self._column_values(data)
 
         habit = await self.habits.get_for_update(habit_id)
         if habit is None:
+            check_if_match(if_match, None)
             habit = await self.habits.insert_if_absent(
                 {
                     "id": habit_id,
                     "user_id": self.user.id,
-                    "version": 1,
                     **values,
                     "archived_at": clock.utc_now() if data.is_archived else None,
                 }
@@ -123,13 +130,15 @@ class HabitService:
         self._check_owned_by_me(habit)
         if habit.is_deleted:
             raise GoneError(DELETED_MESSAGE)
+        check_if_match(if_match, habit.version)  # checked UNDER the row lock: no one can sneak in between
 
         self._apply(habit, values, data.is_archived)
         await self.db.commit()
         return (await self.respond([habit]))[0], False
 
-    async def patch(self, habit_id: uuid.UUID, data: HabitPatch) -> HabitResponse:
+    async def patch(self, habit_id: uuid.UUID, data: HabitPatch, if_match: IfMatch | None = None) -> HabitResponse:
         habit = self._check_owned_and_alive(await self.habits.get_for_update(habit_id))
+        check_if_match(if_match, habit.version)
 
         # Merge the sent fields into the stored habit, then validate the RESULT
         # as a whole habit, with exactly the rules a PUT gets.
@@ -145,20 +154,22 @@ class HabitService:
         await self.db.commit()
         return (await self.respond([habit]))[0]
 
-    async def delete(self, habit_id: uuid.UUID) -> None:
+    async def delete(self, habit_id: uuid.UUID, if_match: IfMatch | None = None) -> None:
         """
         A TOMBSTONE, not a DELETE: deleted_at is set and the version goes up,
         so devices that sync later learn about it (app/models/base.py).
 
         Deleting again is a no-op (204 again, no new version): the phone may
-        retry a DELETE whose answer it never received.
+        retry a DELETE whose answer it never received. That's why If-Match is
+        only checked while the habit is alive: the retry of a successful
+        DELETE "If-Match: 12" must still say 204, not 412.
         """
         habit = await self.habits.get_for_update(habit_id)
         if habit is None or habit.user_id != self.user.id:
             raise NotFoundError(NOT_FOUND_MESSAGE)
         if not habit.is_deleted:
+            check_if_match(if_match, habit.version)
             habit.deleted_at = clock.utc_now()
-            habit.version = habit.version + 1
         await self.db.commit()
 
     # --------------------------------------------------------------- helpers
@@ -210,18 +221,17 @@ class HabitService:
 
     @staticmethod
     def _apply(habit: Habit, values: dict, archived: bool) -> None:
-        """Copy the values that DIFFER; bump the version only if something did."""
-        changed = False
+        """
+        Copy only the values that DIFFER. The version: Phase 1 bumped it here;
+        since Phase 4 the before_flush hook gives a changed row the next number
+        from the user's change counter (app/core/versions.py).
+        """
         for column, value in values.items():
             if getattr(habit, column) != value:
                 setattr(habit, column, value)
-                changed = True
         if archived != habit.is_archived:
             # Keep the original archive time when it stays archived.
             habit.archived_at = clock.utc_now() if archived else None
-            changed = True
-        if changed:
-            habit.version = habit.version + 1
 
     @staticmethod
     def _describe(error: ValidationError) -> list[dict]:

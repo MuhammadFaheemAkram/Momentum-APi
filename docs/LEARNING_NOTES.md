@@ -432,3 +432,92 @@ OkHttp's cache and URLSession send `If-None-Match` by themselves; `If-Match` is 
 Phase 1's tablet overwrote the phone's rename. With `If-Match: "<version it edited>"` the tablet gets 412 and the current version in `ETag`. It reloads, then retries (Phase 5 will merge automatically).
 
 The check runs **under the row lock** (`SELECT ... FOR UPDATE`), so nothing can change the row between the check and the write. A retried DELETE of an already-deleted row stays 204: the retry's goal is already reached.
+
+## Phase 5: Sync II
+
+### 39. Pushing offline changes: a queue of mutations
+
+The phone records every offline edit as a **mutation** in a local table (Room / SwiftData) and sends the queue, oldest first, to `POST /sync/push`:
+
+```json
+{"mutationId": "0b7e…", "entity": "HABIT", "op": "UPSERT",
+ "key": {"id": "7c9e…"}, "base": {"title": "Walk"}, "fields": {"title": "Run"}}
+```
+
+A sync is **push, then pull**. The pull also brings back the merged result of the phone's own changes. Each mutation gets its own answer (APPLIED, MERGED, CONFLICT or REJECTED) together with the row as the server now has it, so the phone can replace its optimistic copy right away.
+
+### 40. Exactly once: a claim per mutation, in the same transaction
+
+Answers get lost (tunnels, timeouts), so the phone **must** resend. Every mutation carries a client UUID. The server claims it with `INSERT INTO sync_mutations ... ON CONFLICT DO NOTHING RETURNING`:
+- **Claimed:** apply the mutation and store the answer in the same row.
+- **Already there:** return the stored answer (`replayed: true`) and apply nothing.
+
+The claim, the effect and the answer commit **together**, so "applied but not recorded" can't happen. A retry that arrives while the original is still running waits on the primary key until the original commits, then finds it.
+
+This is Evently's Idempotency-Key per *change* instead of per request. It matters most for counters: "+2 books" applied twice counts 4.
+
+### 41. Who commits? The unit of work
+
+Until Phase 4 every service method ended with `commit()`. A push applies up to 200 changes and must commit them, plus their stored answers, **once**. So services now call `save(db)`:
+- normally it commits;
+- inside a push (`outer_transaction(db)`) it only flushes.
+
+The **outermost caller owns the transaction** (Room: DAO calls inside `withTransaction { }`). The online endpoints and the push run the same service code and follow the same rules.
+
+### 42. Savepoints: one bad change doesn't sink the batch
+
+`async with db.begin_nested():` opens a **SAVEPOINT** inside the transaction. If a mutation is rejected (invalid, not found, someone else's id), only its own work is rolled back; the others still count. Without savepoints, one REJECTED mutation would force rolling back all 200, and the phone would retry the same poisoned batch forever.
+
+### 43. The three-way merge (base, mine, theirs)
+
+For each field the phone **really** changed:
+
+| Who changed it | Result |
+| --- | --- |
+| only the phone (`theirs == base`) | mine |
+| neither (sent along unchanged: `mine == base`) | theirs, no conflict |
+| both | the entity's **resolver** |
+
+Fields the phone didn't change are never sent, so they never overwrite another device's edits: the phone renames, the tablet recolours, and **both** survive. This is the same three-way merge git does with lines.
+
+**Why base values and not a `baseVersion`?** A version says *that* the row changed, not *which field*; the server keeps only the latest row. Worse, two offline edits on one phone (Walk → Run → Sprint) would both carry the same base version, so the second would conflict with the first. With base values the second says "Run → Sprint", the server has "Run", and the edit applies.
+
+**Order matters.** Ask "who changed it" *before* "are the values equal". Two increments 2 → 4 and 2 → 4 are equal values but two changes. Writing the convergence harness's counter property exposed the version of the function that checked equality first, and the harness fails if it is put back.
+
+### 44. Resolvers: rules per type, never phone clocks
+
+- **Default (`keep_theirs`):** the first device to sync wins. The other gets CONFLICT with the server's value.
+- **Check-ins (`done_beats_skip`):** DONE beats SKIPPED (a done is a fact; a skip only means "not today"); the larger count wins; a written note beats an empty one. Changing DONE → SKIPPED *after seeing* the done is an ordinary edit, not a conflict.
+- **Counters (`add_increments`):** theirs + (mine − base). +1 and +2 from base 2 give 5. A counter is a tiny CRDT: increments commute.
+- **Ranks:** just a field. Moving *different* items merges, because each move is one row (Phase 3's fractional indexing).
+
+**Deletes win.** An edit of a deleted habit is dropped; a delete applies even over edits the phone never saw. An **undo** of a check-in is different: it's a quick toggle, so a stale undo (the entry changed since the phone saw it) loses with CHANGED_SINCE. A **new** check-in (base null) on an undone day records the day again: day-keyed rows have no identity to "resurrect".
+
+Nothing looks at a phone's clock. "Last edited at 10:02 on the phone" can't be trusted (a phone set to 2030 would win everything), so the order in which the **server** receives changes decides.
+
+### 45. The answer always describes the row at the key
+
+Every answer includes the server's current row for the mutation's key, including REJECTED and CONFLICT answers. Two cases show why:
+- **A rejected new row:** without the answer's `deleted: true`, the phone would keep its optimistic copy forever. The next pull doesn't mention a row the server never had.
+- **An edit of a check-in whose habit was deleted:** the conflict is about the habit, but the *entry* still exists, so the answer is that entry (`deleted: false`). Answering "deleted" would make one phone drop a row every other device still has, and the devices would diverge silently.
+
+### 46. Convergence testing: a model of the client
+
+`tests/test_convergence.py` simulates two phones the way the apps will work:
+- local edits with base values;
+- a pending queue;
+- lost answers;
+- push, then pull.
+
+Hypothesis draws random histories. At the end it checks five properties:
+1. both phones and a fresh one are identical;
+2. a field changed by only one phone keeps that phone's value;
+3. deletes win;
+4. the counter equals the sum of all increments;
+5. DONE beats a stale skip.
+
+**Test the test:** plant bugs on purpose and check the harness catches them. The first version spread the phones over 2 habits × 2 days and caught 1 of 5 planted bugs, because the phones rarely touched the same row. With one day and 150 examples it catches all 5. A small world means many collisions, and collisions are where sync bugs live.
+
+**Two races, two mechanisms:**
+- A retry racing the original waits on the claim's **primary key**.
+- Two pushes with the same mutations in **opposite orders** would deadlock: each holds one claim and waits for the other's. Locking the user's change counter **first** in every push makes them take turns. The test forces the bad interleaving with a short sleep and gets a 500 without the lock.

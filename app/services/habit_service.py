@@ -34,6 +34,7 @@ from datetime import date, timedelta
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import save
 from app.core import clock
 from app.core.http_cache import IfMatch, check_if_match
 from app.core.exceptions import AppError, BusinessRuleError, GoneError, IdTakenError, NotFoundError
@@ -121,7 +122,7 @@ class HabitService:
                 }
             )
             if habit is not None:
-                await self.db.commit()
+                await save(self.db)
                 return (await self.respond([habit]))[0], True
             # Lost the race: another request created this id a moment ago.
             # Lock ITS row and continue as a replace (see insert_if_absent).
@@ -133,7 +134,7 @@ class HabitService:
         check_if_match(if_match, habit.version)  # checked UNDER the row lock: no one can sneak in between
 
         self._apply(habit, values, data.is_archived)
-        await self.db.commit()
+        await save(self.db)
         return (await self.respond([habit]))[0], False
 
     async def patch(self, habit_id: uuid.UUID, data: HabitPatch, if_match: IfMatch | None = None) -> HabitResponse:
@@ -151,7 +152,7 @@ class HabitService:
             await self._check_start_date(full.start_date)
 
         self._apply(habit, self._column_values(full), full.is_archived)
-        await self.db.commit()
+        await save(self.db)
         return (await self.respond([habit]))[0]
 
     async def delete(self, habit_id: uuid.UUID, if_match: IfMatch | None = None) -> None:
@@ -170,7 +171,7 @@ class HabitService:
         if not habit.is_deleted:
             check_if_match(if_match, habit.version)
             habit.deleted_at = clock.utc_now()
-        await self.db.commit()
+        await save(self.db)
 
     # --------------------------------------------------------------- helpers
 

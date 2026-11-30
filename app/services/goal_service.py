@@ -22,6 +22,7 @@ import uuid
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import save
 from app.core import clock
 from app.core.http_cache import IfMatch, check_if_match
 from app.core.exceptions import BusinessRuleError, NotFoundError
@@ -106,7 +107,7 @@ class GoalService:
             owned_and_alive(goal, self.user, "Goal")
             check_if_match(if_match, goal.version)
             apply(goal, values)
-        await self.db.commit()
+        await save(self.db)
         return (await self._respond([goal]))[0], created
 
     async def delete(self, goal_id: uuid.UUID, if_match: IfMatch | None = None) -> None:
@@ -116,7 +117,7 @@ class GoalService:
         if goal.deleted_at is None:
             check_if_match(if_match, goal.version)
             goal.deleted_at = clock.utc_now()  # the version comes from app/core/versions.py
-        await self.db.commit()
+        await save(self.db)
 
     async def set_progress(self, goal_id: uuid.UUID, data: GoalProgressPut) -> GoalResponse:
         goal = owned_and_alive(await self.goals.get_for_update(goal_id), self.user, "Goal")
@@ -135,7 +136,7 @@ class GoalService:
             )
         else:
             revive_or_apply(row, {"count": data.count})
-        await self.db.commit()
+        await save(self.db)
         return (await self._respond([goal]))[0]
 
     # --------------------------------------------------------------- helpers

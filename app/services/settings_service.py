@@ -14,6 +14,7 @@ from datetime import date
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import save
 from app.core.http_cache import IfMatch, check_if_match
 from app.core.local_time import local_today
 from app.models import User, UserSettings
@@ -64,7 +65,7 @@ class SettingsService:
                 setattr(row, field, value)
         # The version moves only if a value really changed: the before_flush
         # hook checks that (app/core/versions.py).
-        await self.db.commit()
+        await save(self.db)
         return SettingsResponse.model_validate(row)
 
     async def calendar(self) -> UserCalendar:

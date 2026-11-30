@@ -24,6 +24,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import save
 from app.core import clock
 from app.core.http_cache import IfMatch, check_if_match
 from app.core.exceptions import ConflictError, NotFoundError
@@ -84,7 +85,7 @@ class RoutineService:
             owned_and_alive(routine, self.user, "Routine")
             check_if_match(if_match, routine.version)
             apply(routine, values)
-        await self.db.commit()
+        await save(self.db)
         return (await self._respond([routine]))[0], created
 
     async def delete(self, routine_id: uuid.UUID, if_match: IfMatch | None = None) -> None:
@@ -94,7 +95,7 @@ class RoutineService:
         if routine.deleted_at is None:
             check_if_match(if_match, routine.version)
             routine.deleted_at = clock.utc_now()
-        await self.db.commit()
+        await save(self.db)
 
     # ---------------------------------------------------------------- items
 
@@ -133,7 +134,7 @@ class RoutineService:
             owned_and_alive(item, self.user, "Item")
             check_if_match(if_match, item.version)
             apply(item, values)
-        await self.db.commit()
+        await save(self.db)
         return (await self._respond([routine]))[0], created
 
     async def delete_item(self, routine_id: uuid.UUID, item_id: uuid.UUID) -> None:
@@ -143,7 +144,7 @@ class RoutineService:
             raise NotFoundError("Item not found.")
         if item.deleted_at is None:
             item.deleted_at = clock.utc_now()
-        await self.db.commit()
+        await save(self.db)
 
     async def move_item(self, routine_id: uuid.UUID, item_id: uuid.UUID, data: RoutineItemMove) -> RoutineResponse:
         """
@@ -172,7 +173,7 @@ class RoutineService:
         )
 
         apply(item, {"rank": rank_between(before_rank, after_rank)})
-        await self.db.commit()
+        await save(self.db)
         return (await self._respond([routine]))[0]
 
     # --------------------------------------------------------------- checks
@@ -188,7 +189,7 @@ class RoutineService:
             created = True
         else:
             created = revive_or_apply(row, {})
-        await self.db.commit()
+        await save(self.db)
         return (await self._respond([routine]))[0], created
 
     async def uncheck(self, routine_id: uuid.UUID, item_id: uuid.UUID, day: date) -> None:
@@ -198,7 +199,7 @@ class RoutineService:
         if row is not None and row.deleted_at is None:
             row.deleted_at = clock.utc_now()
         # Unticking a day that wasn't ticked is fine: the result is the same.
-        await self.db.commit()
+        await save(self.db)
 
     # -------------------------------------------------------------- helpers
 

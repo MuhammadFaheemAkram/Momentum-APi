@@ -38,6 +38,7 @@ from datetime import date, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import save
 from app.core import clock
 from app.core.exceptions import BusinessRuleError, GoneError, NotFoundError
 from app.core.local_time import local_today
@@ -99,7 +100,7 @@ class EntryService:
         await self.db.flush()  # send the entry first, so the engine's queries see it
         new_achievements = await AchievementService(self.db, self.user).evaluate(await self.habit_service.calendar())
 
-        await self.db.commit()
+        await save(self.db)
         habit_response = (await self.habit_service.respond([habit]))[0]
         return (
             CheckInResponse(entry=EntryResponse.of(entry), habit=habit_response, new_achievements=new_achievements),
@@ -114,7 +115,7 @@ class EntryService:
             raise NotFoundError("Nothing was recorded for this habit on that day.")
         if not entry.is_deleted:
             entry.deleted_at = clock.utc_now()
-        await self.db.commit()
+        await save(self.db)
 
     # ----------------------------------------------------------------- reads
 

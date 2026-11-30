@@ -87,6 +87,30 @@ async def next_version(db: AsyncSession, user_id: uuid.UUID) -> int:
     return (await db.execute(NEXT_VERSION_SQL, {"user_id": user_id})).scalar_one()
 
 
+# Phase 5: lock the counter WITHOUT taking a number. A no-op DO UPDATE still
+# locks the row (and creates it at 0 for a user who never changed anything).
+LOCK_COUNTER_SQL = text(
+    """
+    INSERT INTO user_change_counters (user_id, last_version) VALUES (:user_id, 0)
+    ON CONFLICT (user_id) DO UPDATE SET last_version = user_change_counters.last_version
+    RETURNING last_version
+    """
+)
+
+
+async def lock_counter(db: AsyncSession, user_id: uuid.UUID) -> int:
+    """
+    Phase 5: hold the user's counter row from the START of a sync push.
+
+    Every write of this user needs this row to take a version, so while a
+    push holds it, no other change of this user can be flushed or committed:
+    the push reads and merges against data that can't move under it, and two
+    pushes of the same user simply take turns (no deadlocks between them).
+    Returns the current version.
+    """
+    return (await db.execute(LOCK_COUNTER_SQL, {"user_id": user_id})).scalar_one()
+
+
 async def current_version(db: AsyncSession, user_id: uuid.UUID) -> int:
     """The user's latest version (0 before their first change). Doesn't lock."""
     value = await db.scalar(

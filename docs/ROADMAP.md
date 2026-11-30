@@ -17,7 +17,8 @@ After the backend come the **Android** integration and then the **iOS** integrat
 - **Phase 1 done** ([summary](PHASE_1_SUMMARY.md)).
 - **Phase 2 done** ([summary](PHASE_2_SUMMARY.md)).
 - **Phase 3 done** ([summary](PHASE_3_SUMMARY.md)).
-- **Phase 4 done**, in review ([summary](PHASE_4_SUMMARY.md)).
+- **Phase 4 done** ([summary](PHASE_4_SUMMARY.md)).
+- **Phase 5 done**, in review ([summary](PHASE_5_SUMMARY.md)). Changed from this plan: mutations carry the **base values** of the fields they change instead of a `baseVersion` (a version can't tell which field changed, and two offline edits on one phone would conflict with each other). See PHASE_5_SUMMARY.
 
 ---
 
@@ -163,8 +164,8 @@ Online CRUD (works without the sync engine; used by Swagger, tests, simple clien
 
 Sync (Phases 4–5)
   GET    /sync/changes?since=<version>&limit=    every changed row (all types, tombstones included) + nextSince
-  POST   /sync/push                    {mutations:[{mutationId, entity, op, id, baseVersion, fields}]}
-                                       → per mutation: applied | merged | conflict (+ server copy)
+  POST   /sync/push                    {mutations:[{mutationId, entity, op, key, base, fields}]}   (Phase 5: base VALUES, not baseVersion)
+                                       → per mutation: applied | merged | conflict | rejected (+ server copy)
 
 Read models (Phase 6)          GET /dashboard · /analytics?range= · /habits/{id}/stats · /reports/weekly
                                ETag + If-None-Match → 304

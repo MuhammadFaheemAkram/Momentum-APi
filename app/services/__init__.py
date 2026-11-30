@@ -6,6 +6,7 @@ from app.services.habit_service import HabitService
 from app.services.routine_service import RoutineService
 from app.services.search_service import SearchService
 from app.services.settings_service import SettingsService
+from app.services.push_service import PushService
 from app.services.sync_service import SyncService
 
 __all__ = [
@@ -17,5 +18,6 @@ __all__ = [
     "RoutineService",
     "SearchService",
     "SettingsService",
+    "PushService",
     "SyncService",
 ]

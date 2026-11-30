@@ -13,6 +13,7 @@ from app.models.habit_entry import HabitEntry
 from app.models.rate_limit import RateLimitCounter
 from app.models.refresh_token import RefreshToken
 from app.models.routine import Routine, RoutineCheck, RoutineItem
+from app.models.sync_mutation import SyncMutation
 from app.models.user import User
 from app.models.user_settings import UserSettings
 
@@ -34,6 +35,7 @@ __all__ = [
     "RoutineItem",
     "RoutinePeriod",
     "ScheduleKind",
+    "SyncMutation",
     "User",
     "UserAchievement",
     "UserChangeCounter",

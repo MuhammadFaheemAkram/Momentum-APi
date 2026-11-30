@@ -34,6 +34,7 @@ from app.services import (
     RoutineService,
     SearchService,
     SettingsService,
+    PushService,
     SyncService,
 )
 
@@ -126,6 +127,10 @@ async def get_sync_service(db: DbSession, user: CurrentUser) -> SyncService:
     return SyncService(db, user)
 
 
+async def get_push_service(db: DbSession, user: CurrentUser) -> PushService:
+    return PushService(db, user)
+
+
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 SettingsServiceDep = Annotated[SettingsService, Depends(get_settings_service)]
 HabitServiceDep = Annotated[HabitService, Depends(get_habit_service)]
@@ -135,3 +140,4 @@ GoalServiceDep = Annotated[GoalService, Depends(get_goal_service)]
 AchievementServiceDep = Annotated[AchievementService, Depends(get_achievement_service)]
 SearchServiceDep = Annotated[SearchService, Depends(get_search_service)]
 SyncServiceDep = Annotated[SyncService, Depends(get_sync_service)]
+PushServiceDep = Annotated[PushService, Depends(get_push_service)]

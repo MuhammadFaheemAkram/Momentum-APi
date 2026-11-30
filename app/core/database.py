@@ -90,3 +90,38 @@ async def get_db() -> AsyncIterator[AsyncSession]:
     """
     async with SessionLocal() as session:
         yield session
+
+
+# ---------------------------------------------------------------------------
+# WHO COMMITS? (Phase 5)
+# ---------------------------------------------------------------------------
+# Until Phase 4 every service method ended with `await db.commit()`: one
+# request = one change = one transaction. Phase 5's POST /sync/push applies
+# up to 200 changes in ONE transaction (each in its own savepoint, so one bad
+# change doesn't undo the others), and records "mutation X is done" in the
+# SAME transaction as X's effect. If a service committed half-way, a crash
+# could leave the change saved but not recorded, and a retry would apply it
+# twice.
+#
+# So services now call `save(db)` instead of `db.commit()`:
+#   - a normal request: save() commits, exactly as before;
+#   - inside a push (outer_transaction(db) is on): save() only FLUSHES (sends
+#     the SQL), and the push commits everything at the end.
+# This is the "unit of work" idea: the OUTERMOST caller owns the transaction.
+# Kotlin/Room: like calling DAO methods inside one `withTransaction { }`
+# block instead of letting each DAO call commit on its own.
+
+OUTER_TRANSACTION = "outer_transaction"
+
+
+async def save(db: AsyncSession) -> None:
+    """Commit, unless an outer caller (a sync push) owns the transaction: then only flush."""
+    if db.info.get(OUTER_TRANSACTION):
+        await db.flush()
+    else:
+        await db.commit()
+
+
+def outer_transaction(db: AsyncSession, enabled: bool = True) -> None:
+    """Switch save() to flush-only for this session (db.info is a per-session dict)."""
+    db.info[OUTER_TRANSACTION] = enabled

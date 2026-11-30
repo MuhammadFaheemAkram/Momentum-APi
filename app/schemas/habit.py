@@ -40,8 +40,9 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, ConfigDict, Field, StringConstraints, model_validator
 
-from app.models import Habit, HabitCategory, ScheduleKind
+from app.models import EntryStatus, Habit, HabitCategory, ScheduleKind
 from app.schemas.common import CamelModel, LocalTime
+from app.domain.streaks import StreakStats, StreakUnit
 
 # ------------------------------------------------------------------ schedule
 
@@ -176,11 +177,65 @@ def put_values_of(habit: Habit) -> dict:
 # ------------------------------------------------------------------ response
 
 
+class HabitStats(CamelModel):
+    """
+    Phase 2: DERIVED from the check-ins on every read, never stored on the
+    habit (the apps' stored streaks went stale overnight). Rules:
+    app/domain/streaks.py.
+    """
+
+    as_of: date = Field(description="The user's local date these numbers are for.")
+    streak_unit: StreakUnit = Field(description="DAYS, or WEEKS for WEEKLY_TARGET habits.")
+    current_streak: int
+    longest_streak: int
+    completion_rate: float | None = Field(
+        description="0-1 over the last 30 days (weekly: this week + the 4 before). null = nothing due yet."
+    )
+    due_today: bool
+    completed_today: bool
+    today_status: EntryStatus | None
+    today_count: int
+    week_done: int | None = Field(description="WEEKLY_TARGET only: days done this week.")
+    week_target: int | None = Field(description="WEEKLY_TARGET only: days needed this week, after skips.")
+
+    @classmethod
+    def of(cls, habit: Habit, stats: StreakStats, today: date) -> "HabitStats":
+        return cls(
+            as_of=today,
+            streak_unit=stats.unit,
+            current_streak=stats.current,
+            longest_streak=stats.longest,
+            completion_rate=stats.completion_rate,
+            due_today=is_due(habit, stats, today),
+            completed_today=stats.today_status == EntryStatus.DONE and stats.today_count >= habit.target_per_day,
+            today_status=stats.today_status,
+            today_count=stats.today_count,
+            week_done=stats.week_done,
+            week_target=stats.week_target,
+        )
+
+
+def is_due(habit: Habit, stats: StreakStats, today: date) -> bool:
+    """
+    Should the Today screen show this habit?
+      DAILY          every day from the start date
+      WEEKDAYS       on its weekdays
+      WEEKLY_TARGET  until the week's target is met (and on the day it gets met)
+    Archived habits are never due.
+    """
+    if habit.is_archived or habit.start_date > today:
+        return False
+    if habit.schedule_kind == ScheduleKind.WEEKDAYS:
+        return today.isoweekday() in (habit.weekdays or [])
+    if habit.schedule_kind == ScheduleKind.WEEKLY_TARGET:
+        week_open = (stats.week_done or 0) < (stats.week_target or 0)
+        done_today = stats.today_status == EntryStatus.DONE
+        return week_open or done_today
+    return True
+
+
 class HabitResponse(CamelModel):
-    """
-    A habit as the API returns it. No streak or rate yet: those are DERIVED
-    from check-ins and arrive in Phase 2 (never stored on the habit).
-    """
+    """A habit as the API returns it, with its derived `stats` (Phase 2)."""
 
     id: uuid.UUID
     title: str
@@ -198,9 +253,10 @@ class HabitResponse(CamelModel):
     version: int
     created_at: datetime
     updated_at: datetime
+    stats: HabitStats
 
     @classmethod
-    def of(cls, habit: Habit) -> "HabitResponse":
+    def of(cls, habit: Habit, stats: HabitStats) -> "HabitResponse":
         """
         Built by hand because `schedule` doesn't exist on the model (it's
         three columns). Everything else is copied by name.
@@ -222,4 +278,5 @@ class HabitResponse(CamelModel):
             version=habit.version,
             created_at=habit.created_at,
             updated_at=habit.updated_at,
+            stats=stats,
         )

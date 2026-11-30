@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # RUNTIME dependencies (what the server needs). Pinned.
 # The same stack as Evently (the async backend); new tools arrive with their phase:
-#   Phase 2  hypothesis (tests only)    Phase 6-7  redis, arq    Phase 8  prometheus-client
+#   Phase 6-7  redis, arq    Phase 8  prometheus-client  (Phase 2's hypothesis is a test tool: requirements-dev.txt)
 # On your machine install the dev set instead:  pip install -r requirements-dev.txt
 # ---------------------------------------------------------------------------
 

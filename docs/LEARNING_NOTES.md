@@ -186,3 +186,89 @@ Use `model_fields_set` + `getattr` when the values go to the database.
 ### 12. Normalize so "the same" compares equal
 
 `[5, 1, 3, 1]` → `[1, 3, 5]`, `#4caf50` → `#4CAF50`, `"  Read  "` → `"Read"`. Two devices writing the same habit in slightly different spellings must not look like an edit (a new version that every other device then downloads).
+
+---
+
+## Phase 2: Check-ins and Streaks
+
+### 13. A natural key for a check-in
+
+Habits get a random UUID from the phone. Check-ins don't: their key is **`(habit_id, local_date)`**.
+
+"Drink water on 1 December" exists once. If each phone invented a UUID for its offline tick, syncing would produce **two** entries for one day. With the natural key, both phones talk about the same row, and the server can merge them (Phase 5).
+
+The rule: when the real-world thing already has an identity, make it the key. Android: Room's `primaryKeys = ["habitId", "localDate"]`.
+
+Undo is a tombstone, and because the key is the day, checking in again **revives the same row** with a new version.
+
+### 14. Streak rules, written once
+
+`app/domain/streaks.py` turns a habit's history into **periods** with an outcome: DONE, MISSED or NEUTRAL.
+
+| | Period | DONE | NEUTRAL | MISSED |
+| --- | --- | --- | --- | --- |
+| Daily / weekdays | a due day | count ≥ targetPerDay | skipped; today not done yet | anything else |
+| N per week | a week | done days ≥ target (capped, minus skips) | whole target skipped; the current week not met yet | anything else |
+
+Then: drop NEUTRAL, longest run of DONE = `longestStreak`, the run at the end = `currentStreak`.
+
+Why a "grace" for today: at 09:00 you haven't missed today's run yet. Without it, every streak would show 0 each morning (Android's bug: "0 unless today is done").
+
+### 15. Gaps and islands in SQL
+
+The classic pattern for "runs in a row". Number the rows twice and subtract:
+
+```text
+period  outcome  row_number() over all  row_number() per outcome  difference
+Mon     DONE     1                      1                         0   ┐ island: 2
+Tue     DONE     2                      2                         0   ┘
+Wed     MISSED   3                      1                         2
+Thu     DONE     4                      3                         1   ┐ island: 2
+Fri     DONE     5                      4                         1   ┘
+```
+
+Inside a run both numbers rise together, so the difference is constant; `GROUP BY habit, difference` gives one group per run.
+
+New SQL in `app/repositories/stats_repository.py`:
+- **Window functions** (`row_number() OVER (PARTITION BY ... ORDER BY ...)`): number rows per group without collapsing them.
+- **`generate_series(start, end, '1 day')`** over dates: a calendar as rows.
+- **`CROSS JOIN LATERAL`**: a series per habit, using that habit's own start date.
+- **`count(*) FILTER (WHERE ...)`**: several counts in one pass.
+- **`DISTINCT ON (habit_id) ... ORDER BY habit_id, period DESC`**: the last row of each habit.
+- **CTEs** (`WITH a AS (...), b AS (...)`): a long query as named steps, like local `val`s in Kotlin.
+
+### 16. Property-based testing (Hypothesis)
+
+Instead of examples I thought of, Hypothesis **generates** hundreds: random schedules, start dates, week starts, histories (done, partly done, skipped, undone, before the start, tomorrow). Each one runs through the SQL and the Python reference, and every number must match.
+
+When they differ, Hypothesis **shrinks** the case to the smallest one that still fails. For a planted bug it reported: *2× a week, started on a Sunday, today = that Sunday, Monday weeks, no entries*. That's the bug described in one line.
+
+Two habits that make it trustworthy:
+1. **A reference simple enough to believe** (plain loops, no cleverness).
+2. **Mutation checks**: plant bugs in the code under test and confirm the test fails. Five SQL mutations, five failures. A test that has never failed might not test anything.
+
+Each example runs in a transaction that's rolled back, so 400 examples take about 2 seconds. Kotlin: kotest's `checkAll`, or jqwik.
+
+### 17. Lock the parent
+
+Every check-in locks the **habit** row (`FOR UPDATE`) before touching its entries. One lock then covers:
+- two check-ins for the same habit (they take turns, so the entry upsert can't hit a duplicate key);
+- a check-in during a delete of the habit.
+
+The cost: one habit's writes are serialized. Fine for a person ticking habits; wrong for a hot shared row (Evently's seat counter used an atomic `UPDATE` instead).
+
+And the usual race-test warning: the first version of the test passed **with the lock removed**. Only a forced overlap (a 0.2 s pause after the read) made it prove something.
+
+### 18. Which "today"?
+
+- The **user's today** (now + their settings' zone) decides streaks, grace, "due today", the rate window.
+- Check-ins are accepted up to the **latest date on Earth** (today in UTC+14). A traveller's phone can be a day ahead of the server's idea of their zone, and an offline phone's sync must not be refused forever.
+- An entry for the user's "tomorrow" isn't counted until that day comes; it's stored, not lost or moved (the iOS bug from §2, fixed).
+
+### 19. No N+1
+
+Every habit response carries stats. Computing them per habit would be 1 query for the list + 1 per habit ("N+1": 30 habits, 31 queries). `HabitService.respond()` sends **one** stats query for all the habits in the response.
+
+### 20. A `domain` package breaks an import cycle
+
+`schemas/habit.py` needed the streak types, which lived in `services/`. Importing anything in `services` runs `services/__init__.py`, which imports the habit service, which imports `schemas/habit.py`: a cycle. Pure rules now live in `app/domain/`, which imports nothing from schemas or services. Android: the `domain` module that doesn't depend on `data` or `ui`.

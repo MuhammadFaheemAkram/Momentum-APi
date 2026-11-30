@@ -40,3 +40,19 @@ class ScheduleKind(StrEnum):
     DAILY = "DAILY"
     WEEKDAYS = "WEEKDAYS"
     WEEKLY_TARGET = "WEEKLY_TARGET"
+
+
+class EntryStatus(StrEnum):
+    """
+    What happened on one habit day (Phase 2):
+
+        DONE     done `count` times (a day COUNTS when count >= the habit's targetPerDay)
+        SKIPPED  "not today, on purpose" (ill, travelling): a NEUTRAL day, it neither
+                 breaks nor extends a streak, and it's left out of the completion rate
+                 (the review decision of 2026-11-30)
+
+    No entry at all = nothing recorded. Undo = DELETE the entry (a tombstone).
+    """
+
+    DONE = "DONE"
+    SKIPPED = "SKIPPED"

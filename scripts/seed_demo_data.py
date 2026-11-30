@@ -9,19 +9,26 @@ SAFE TO RUN AGAIN: the habit ids are FIXED (uuid5 = a UUID derived from a
 name), and habits go through the same create-or-replace PUT logic as the
 API. A second run finds them and changes nothing, exactly like a phone
 retrying its PUTs. (uuid4 here would add five new habits on every run.)
+
+Phase 2: also about two weeks of check-ins, ending YESTERDAY in the demo
+user's zone (so today is still open on the Today screen). Entries are keyed
+by (habit, day) and go through the same PUT logic, so re-running on the same
+day changes nothing; on a later day it fills in the newer days.
 """
 
 import asyncio
 import uuid
-from datetime import date, time
+from datetime import date, time, timedelta
 
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
 from app.core.security import hash_password
 from app.models import User, UserSettings
 from app.repositories import UserRepository
-from app.schemas import HabitPut
-from app.services import HabitService
+from app.core.local_time import local_today
+from app.models import EntryStatus
+from app.schemas import EntryPut, HabitPut
+from app.services import EntryService, HabitService
 
 DEMO_EMAIL = "demo@momentum.app"
 # A fixed namespace: uuid5(namespace, "Drink Water") is the same on every run and every machine.
@@ -73,6 +80,18 @@ DEMO_HABITS = [
 ]
 
 
+# One character per day, oldest first, ending YESTERDAY:
+#   D = done   S = skipped   . = nothing recorded
+# (Days that aren't due, like a Tuesday for a Mon/Wed/Fri habit, are ignored.)
+DEMO_HISTORY = {
+    "Drink Water": "DDDDD.DDDSDDDD",
+    "Morning Run": "DDDDDDDDDDDDDD",
+    "Read a Book": "D.DD.DDD.DDDDD",
+    "Study Swift": "D.D..D.D.D....",
+    "Review Budget": "......D......D",
+}
+
+
 async def seed() -> None:
     if not settings.demo_user_password:
         raise SystemExit("Set DEMO_USER_PASSWORD in .env first.")
@@ -98,6 +117,21 @@ async def seed() -> None:
             body = HabitPut.model_validate({**values, "start_date": date(2026, 11, 1)})
             habit, created = await service.put(habit_id, body)
             print(f"  {'created ' if created else 'unchanged'} {habit.title} (v{habit.version})")
+
+        yesterday = local_today("Asia/Karachi") - timedelta(days=1)
+        entries = EntryService(db, user)
+        for values in DEMO_HABITS:
+            habit_id = uuid.uuid5(DEMO_NAMESPACE, values["title"])
+            pattern = DEMO_HISTORY[values["title"]]
+            for offset, symbol in enumerate(reversed(pattern)):
+                day = yesterday - timedelta(days=offset)
+                if symbol == "D":
+                    await entries.put(habit_id, day, EntryPut(status=EntryStatus.DONE))
+                elif symbol == "S":
+                    await entries.put(habit_id, day, EntryPut(status=EntryStatus.SKIPPED, note="Travelling"))
+        for habit in await HabitService(db, user).list(archived=False):
+            stats = habit.stats
+            print(f"  {habit.title}: streak {stats.current_streak} {stats.streak_unit.lower()}, rate {stats.completion_rate}")
 
     await engine.dispose()
 

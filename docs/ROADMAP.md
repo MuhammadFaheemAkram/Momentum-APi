@@ -14,7 +14,8 @@ After the backend come the **Android** integration and then the **iOS** integrat
 
 **Status:**
 - Plan approved on 2026-11-30 with the recommended answers to all five review decisions (see the end of this file).
-- **Phase 1 done**, in review ([summary](PHASE_1_SUMMARY.md)).
+- **Phase 1 done** ([summary](PHASE_1_SUMMARY.md)).
+- **Phase 2 done**, in review ([summary](PHASE_2_SUMMARY.md)).
 
 ---
 

@@ -36,11 +36,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
 from app.core.exceptions import AppError, BusinessRuleError, GoneError, IdTakenError, NotFoundError
-from app.core.local_time import local_today
 from app.models import Habit, ScheduleKind, User
 from app.repositories import HabitRepository
-from app.schemas.habit import HabitPatch, HabitPut, HabitResponse, put_values_of
-from app.services.settings_service import SettingsService
+from app.repositories.stats_repository import StatsQuery, StatsRepository
+from app.schemas.habit import HabitPatch, HabitPut, HabitResponse, HabitStats, put_values_of
+from app.services.settings_service import SettingsService, UserCalendar
 
 NOT_FOUND_MESSAGE = "Habit not found."
 DELETED_MESSAGE = "This habit was deleted."
@@ -62,16 +62,38 @@ class HabitService:
         self.db = db
         self.user = user
         self.habits = HabitRepository(db)
+        self._calendar: UserCalendar | None = None
 
     # ----------------------------------------------------------------- reads
 
     async def list(self, archived: bool) -> list[HabitResponse]:
         habits = await self.habits.list_for_user(self.user.id, archived)
-        return [HabitResponse.of(habit) for habit in habits]
+        return await self.respond(habits)
 
     async def get(self, habit_id: uuid.UUID) -> HabitResponse:
         habit = await self.db.get(Habit, habit_id)
-        return HabitResponse.of(self._check_owned_and_alive(habit))
+        return (await self.respond([self._check_owned_and_alive(habit)]))[0]
+
+    async def calendar(self) -> UserCalendar:
+        """The user's zone, week start and TODAY (cached for this request)."""
+        if self._calendar is None:
+            self._calendar = await SettingsService(self.db, self.user).calendar()
+        return self._calendar
+
+    async def respond(self, habits: list[Habit]) -> list[HabitResponse]:
+        """
+        Habits -> API responses WITH their stats (Phase 2). ONE stats query
+        for the whole list, however many habits: never one query per habit
+        (the "N+1" problem: 30 habits = 31 queries).
+        """
+        if not habits:
+            return []
+        calendar = await self.calendar()
+        query = StatsQuery(user_id=self.user.id, today=calendar.today, week_start=calendar.week_start)
+        all_stats = await StatsRepository(self.db).stats_for(query, [habit.id for habit in habits])
+        return [
+            HabitResponse.of(habit, HabitStats.of(habit, all_stats[habit.id], calendar.today)) for habit in habits
+        ]
 
     # ---------------------------------------------------------------- writes
 
@@ -93,7 +115,7 @@ class HabitService:
             )
             if habit is not None:
                 await self.db.commit()
-                return HabitResponse.of(habit), True
+                return (await self.respond([habit]))[0], True
             # Lost the race: another request created this id a moment ago.
             # Lock ITS row and continue as a replace (see insert_if_absent).
             habit = await self.habits.get_for_update(habit_id)
@@ -104,7 +126,7 @@ class HabitService:
 
         self._apply(habit, values, data.is_archived)
         await self.db.commit()
-        return HabitResponse.of(habit), False
+        return (await self.respond([habit]))[0], False
 
     async def patch(self, habit_id: uuid.UUID, data: HabitPatch) -> HabitResponse:
         habit = self._check_owned_and_alive(await self.habits.get_for_update(habit_id))
@@ -121,7 +143,7 @@ class HabitService:
 
         self._apply(habit, self._column_values(full), full.is_archived)
         await self.db.commit()
-        return HabitResponse.of(habit)
+        return (await self.respond([habit]))[0]
 
     async def delete(self, habit_id: uuid.UUID) -> None:
         """
@@ -159,7 +181,7 @@ class HabitService:
         server's. At 01:00 on 1 December in Karachi, the server (UTC) is still
         on 30 November; a test pins exactly that moment.
         """
-        today = local_today(await SettingsService(self.db, self.user).time_zone())
+        today = (await self.calendar()).today
         latest = today + timedelta(days=MAX_DAYS_AHEAD)
         if not EARLIEST_START_DATE <= start_date <= latest:
             raise BusinessRuleError(

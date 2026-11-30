@@ -13,3 +13,6 @@ __pycache__/
 .idea/
 .vscode/
 .DS_Store
+
+# Hypothesis keeps the failing examples it found here (Phase 2)
+.hypothesis/

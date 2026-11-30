@@ -9,10 +9,23 @@ download them again for nothing. So the version goes up only when a value
 actually differs. The same rule applies to habits.
 """
 
+from dataclasses import dataclass
+from datetime import date
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.local_time import local_today
 from app.models import User, UserSettings
 from app.schemas.settings import SettingsResponse, SettingsUpdate
+
+
+@dataclass(frozen=True)
+class UserCalendar:
+    """Everything "today" depends on, for one user, at this moment."""
+
+    time_zone: str
+    week_start: int
+    today: date  # the user's LOCAL date right now
 
 
 class SettingsService:
@@ -54,6 +67,7 @@ class SettingsService:
         await self.db.commit()
         return SettingsResponse.model_validate(row)
 
-    async def time_zone(self) -> str:
-        """The user's IANA zone: what "today" means for them."""
-        return (await self._load()).time_zone
+    async def calendar(self) -> UserCalendar:
+        """The user's zone and week start, and what "today" means for them right now."""
+        row = await self._load()
+        return UserCalendar(time_zone=row.time_zone, week_start=row.week_start, today=local_today(row.time_zone))

@@ -10,3 +10,7 @@ pytest-asyncio==1.5.0
 
 # Finds unused imports and undefined names:  python -m pyflakes app tests scripts
 pyflakes==4.1.0
+
+# Phase 2: property-based tests. Generates hundreds of random calendars and
+# checks the SQL streaks against the Python reference on every one of them.
+hypothesis==6.170.27

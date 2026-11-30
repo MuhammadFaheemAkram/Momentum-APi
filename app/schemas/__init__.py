@@ -1,9 +1,15 @@
 from app.schemas.auth import RefreshRequest, TokenResponse, UserRegister, UserResponse, UserUpdate
-from app.schemas.habit import HabitPatch, HabitPut, HabitResponse
+from app.schemas.entry import CheckInResponse, EntryPut, EntryResponse, TodayResponse
+from app.schemas.habit import HabitPatch, HabitPut, HabitResponse, HabitStats
 from app.schemas.health import HealthResponse
 from app.schemas.settings import SettingsResponse, SettingsUpdate
 
 __all__ = [
+    "CheckInResponse",
+    "EntryPut",
+    "EntryResponse",
+    "TodayResponse",
+    "HabitStats",
     "HabitPatch",
     "HabitPut",
     "HabitResponse",

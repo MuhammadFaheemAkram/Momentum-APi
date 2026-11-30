@@ -106,7 +106,7 @@ async def clean_tables():
     yield
     async with test_engine.begin() as connection:
         await connection.execute(
-            text("TRUNCATE users, user_settings, refresh_tokens, habits, rate_limit_counters CASCADE")
+            text("TRUNCATE users, user_settings, refresh_tokens, habits, habit_entries, rate_limit_counters CASCADE")
         )
 
 

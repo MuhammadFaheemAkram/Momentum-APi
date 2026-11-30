@@ -14,9 +14,9 @@ This is the fourth backend in the learning path:
 
 | Phase | | |
 | --- | --- | --- |
-| 1 | Foundation, auth, settings with time zone, habits with **client-generated ids**, the schedule model, the **time lab** | ✅ Done, in review ([summary](docs/PHASE_1_SUMMARY.md)) |
-| 2 | Check-ins and streaks (schedule-aware, gaps-and-islands SQL, Hypothesis) | ⏳ Next |
-| 3 | Routines (fractional indexing), goals, achievements, search | |
+| 1 | Foundation, auth, settings with time zone, habits with **client-generated ids**, the schedule model, the **time lab** | ✅ Done ([summary](docs/PHASE_1_SUMMARY.md)) |
+| 2 | Check-ins and streaks: schedule-aware rules, **gaps-and-islands SQL** checked against Python with **Hypothesis**, `/today` | ✅ Done, in review ([summary](docs/PHASE_2_SUMMARY.md)) |
+| 3 | Routines (fractional indexing), goals, achievements, search | ⏳ Next |
 | 4 | Sync I: change feed, the commit-order gap, ETag / If-Match | |
 | 5 | Sync II: push, conflicts, the convergence harness | |
 | 6 | Analytics at scale (1M rows, rollups vs Redis cache) | |
@@ -32,7 +32,7 @@ Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).
 
 The same as Evently: FastAPI (`async def`), SQLAlchemy 2 `AsyncSession` + asyncpg, async Alembic, Pydantic v2 (camelCase JSON), pytest + pytest-asyncio + `httpx.AsyncClient`, Argon2id, JWT + rotating refresh tokens.
 
-Arriving later: Hypothesis (Phase 2), Redis + arq (Phases 6–7), Prometheus metrics and Docker on Colima (Phase 8).
+Phase 2 added Hypothesis (property-based tests). Arriving later: Redis + arq (Phases 6–7), Prometheus metrics and Docker on Colima (Phase 8).
 
 ## Project Structure
 
@@ -44,15 +44,16 @@ momentum-api/
 │   │   ├── clock.py            ← THE clock: every "now" comes from here (tests freeze it)
 │   │   ├── local_time.py       ← instants ↔ local dates, DST gaps and folds
 │   │   └── ...                 ← config, async database, errors, logging, middleware, security, rate limits (from Evently)
-│   ├── models/                 ← users, user_settings, habits (+ the sync columns), refresh tokens, rate limits
+│   ├── domain/streaks.py       ← the streak rules in plain Python (the reference)
+│   ├── models/                 ← users, user_settings, habits, habit_entries (+ the sync columns), refresh tokens, rate limits
 │   ├── schemas/                ← JSON shapes; the habit schedule is a discriminated union
-│   ├── repositories/           ← async queries (insert-if-absent for client ids)
-│   ├── services/               ← auth, settings, habits
+│   ├── repositories/           ← async queries; stats_repository.py = streaks in ONE SQL query
+│   ├── services/               ← auth, settings, habits, check-ins + today
 │   ├── lab/time_lab.py         ← both apps' date bugs, reproduced
-│   └── api/routes/             ← auth, settings, habits, health, lab
+│   └── api/routes/             ← auth, settings, habits, entries, today, health, lab
 ├── alembic/                    ← migrations (async env.py)
-├── scripts/seed_demo_data.py   ← demo@momentum.app with the apps' 5 demo habits
-├── tests/                      ← 94 async tests
+├── scripts/seed_demo_data.py   ← demo@momentum.app: the apps' 5 demo habits + 2 weeks of check-ins
+├── tests/                      ← 134 async tests (incl. Hypothesis)
 └── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
 ```
 
@@ -101,12 +102,22 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgre
 | Seed the demo login (safe to repeat) | `python -m scripts.seed_demo_data` |
 | A new habit id for Swagger | `python3 -c "import uuid; print(uuid.uuid4())"` |
 | The time lab | http://127.0.0.1:8004/docs → "Lab" (needs `LAB_ENABLED=true`) |
+| SQL vs Python streaks, with statistics | `pytest tests/test_streak_equivalence.py --hypothesis-show-statistics` |
 | Check for unused imports | `python -m pyflakes app tests scripts` |
 | New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types and CHECKs) |
 | Apply migrations | `alembic upgrade head` |
 | Models and DB in sync? | `alembic check` |
 
 Ports: 8000 Movie, 8001 SpendWise, 8002 Evently, 8003 Evently's fake push provider, **8004 Momentum**.
+
+## Reading Order for Phase 2
+
+1. `docs/PHASE_2_SUMMARY.md`, then `docs/LEARNING_NOTES.md` sections 13–20
+2. `app/domain/streaks.py` + `tests/test_streak_rules.py`: the rules, with one example each
+3. `app/repositories/stats_repository.py`: the same rules as gaps and islands in SQL
+4. `tests/test_streak_equivalence.py`: Hypothesis comparing the two
+5. `app/models/habit_entry.py`: the natural key
+6. `app/services/entry_service.py` + `tests/test_entries.py`: the habit lock, "latest date on Earth", travel and DST
 
 ## Reading Order for Phase 1
 

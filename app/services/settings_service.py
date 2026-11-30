@@ -1,0 +1,59 @@
+"""
+SettingsService: the logged-in user's account settings.
+
+THE VERSION ONLY MOVES ON A REAL CHANGE
+Phones will send settings often (the time zone at every app start, like
+Evently iOS's TimeZoneSync). If every PATCH bumped the version, each device
+would see "settings changed" after every other device's start-up and
+download them again for nothing. So the version goes up only when a value
+actually differs. The same rule applies to habits.
+"""
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import User, UserSettings
+from app.schemas.settings import SettingsResponse, SettingsUpdate
+
+
+class SettingsService:
+    def __init__(self, db: AsyncSession, user: User):
+        self.db = db
+        self.user = user
+
+    async def _load(self, for_update: bool = False) -> UserSettings:
+        # db.get() looks up by primary key (here: the user id). with_for_update
+        # locks the row, so two PATCHes at once can't both bump 3 -> 4.
+        return await self.db.get(
+            UserSettings,
+            self.user.id,
+            with_for_update=for_update,
+            populate_existing=for_update,
+        )
+
+    async def get(self) -> SettingsResponse:
+        return SettingsResponse.model_validate(await self._load())
+
+    async def update(self, data: SettingsUpdate) -> SettingsResponse:
+        row = await self._load(for_update=True)
+        changed = False
+        # Only fields that were SENT (model_fields_set); a null is ignored.
+        #
+        # NOT data.model_dump(exclude_unset=True): model_dump SERIALIZES, so
+        # dailySummaryTime came out as the string "21:30" (our "HH:MM" output
+        # format), and asyncpg refused to write a str into a TIME column.
+        # getattr() returns the validated Python value: a datetime.time.
+        for field in data.model_fields_set:
+            value = getattr(data, field)
+            if value is None:
+                continue
+            if getattr(row, field) != value:
+                setattr(row, field, value)
+                changed = True
+        if changed:
+            row.version = row.version + 1
+        await self.db.commit()
+        return SettingsResponse.model_validate(row)
+
+    async def time_zone(self) -> str:
+        """The user's IANA zone: what "today" means for them."""
+        return (await self._load()).time_zone

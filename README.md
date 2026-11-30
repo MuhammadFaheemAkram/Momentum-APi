@@ -1,0 +1,119 @@
+# Momentum API
+
+Backend for the **Momentum** habit and productivity apps:
+- Android: `~/AndroidStudioProjects/Momentum`
+- iOS: `~/BitFuse/iOS/Momentum`
+
+This is the fourth backend in the learning path:
+- **Movie Explorer:** first FastAPI app.
+- **SpendWise:** sync FastAPI.
+- **Evently:** async FastAPI: the event loop, races on shared rows, idempotency keys, an outbox, SSE.
+- **Momentum:** async again, built around **offline-first two-way sync**. The phone works for days without a network, two devices edit the same habits, and everything has to converge. Also: calendar correctness (local dates, time zones, DST), analytics on a million rows, Redis + arq, and Docker run for real.
+
+## Status
+
+| Phase | | |
+| --- | --- | --- |
+| 1 | Foundation, auth, settings with time zone, habits with **client-generated ids**, the schedule model, the **time lab** | ✅ Done, in review ([summary](docs/PHASE_1_SUMMARY.md)) |
+| 2 | Check-ins and streaks (schedule-aware, gaps-and-islands SQL, Hypothesis) | ⏳ Next |
+| 3 | Routines (fractional indexing), goals, achievements, search | |
+| 4 | Sync I: change feed, the commit-order gap, ETag / If-Match | |
+| 5 | Sync II: push, conflicts, the convergence harness | |
+| 6 | Analytics at scale (1M rows, rollups vs Redis cache) | |
+| 7 | Jobs (arq on Redis), per-time-zone scheduling, data lifecycle | |
+| 8 | Production: Docker Compose on Colima, metrics, sync load test, backup drill | |
+| 9–10 | Android app on the API (app phases 8A/8B) | |
+| 11–12 | iOS app on the API (app phases 8A/8B) | |
+
+The full plan, with the reasons for each decision: [docs/ROADMAP.md](docs/ROADMAP.md).
+Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).
+
+## Tech Stack
+
+The same as Evently: FastAPI (`async def`), SQLAlchemy 2 `AsyncSession` + asyncpg, async Alembic, Pydantic v2 (camelCase JSON), pytest + pytest-asyncio + `httpx.AsyncClient`, Argon2id, JWT + rotating refresh tokens.
+
+Arriving later: Hypothesis (Phase 2), Redis + arq (Phases 6–7), Prometheus metrics and Docker on Colima (Phase 8).
+
+## Project Structure
+
+```text
+momentum-api/
+├── app/
+│   ├── main.py                 ← app, lifespan, routers (lab only when LAB_ENABLED)
+│   ├── core/
+│   │   ├── clock.py            ← THE clock: every "now" comes from here (tests freeze it)
+│   │   ├── local_time.py       ← instants ↔ local dates, DST gaps and folds
+│   │   └── ...                 ← config, async database, errors, logging, middleware, security, rate limits (from Evently)
+│   ├── models/                 ← users, user_settings, habits (+ the sync columns), refresh tokens, rate limits
+│   ├── schemas/                ← JSON shapes; the habit schedule is a discriminated union
+│   ├── repositories/           ← async queries (insert-if-absent for client ids)
+│   ├── services/               ← auth, settings, habits
+│   ├── lab/time_lab.py         ← both apps' date bugs, reproduced
+│   └── api/routes/             ← auth, settings, habits, health, lab
+├── alembic/                    ← migrations (async env.py)
+├── scripts/seed_demo_data.py   ← demo@momentum.app with the apps' 5 demo habits
+├── tests/                      ← 94 async tests
+└── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
+```
+
+## Setup
+
+Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgres.app first (`open -a Postgres`).
+
+1. Create the database user and databases in `psql -h localhost -d postgres`:
+
+   ```sql
+   CREATE ROLE momentum_api_user WITH LOGIN PASSWORD 'choose-a-password';
+   CREATE DATABASE momentum_db OWNER momentum_api_user;
+   CREATE DATABASE momentum_test_db OWNER momentum_api_user;
+   ```
+
+2. Create `.env` from the example and put the password in both URLs:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+3. Install, migrate, seed:
+
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements-dev.txt
+   alembic upgrade head
+   python -m scripts.seed_demo_data
+   ```
+
+4. Run:
+
+   ```bash
+   fastapi dev app/main.py --port 8004
+   ```
+
+   Open http://127.0.0.1:8004/docs and "Authorize" as `demo@momentum.app` with the `DEMO_USER_PASSWORD` from `.env`.
+
+## Common Commands
+
+| Task | Command |
+| --- | --- |
+| Run the API | `fastapi dev app/main.py --port 8004` |
+| Run the tests | `pytest` |
+| Seed the demo login (safe to repeat) | `python -m scripts.seed_demo_data` |
+| A new habit id for Swagger | `python3 -c "import uuid; print(uuid.uuid4())"` |
+| The time lab | http://127.0.0.1:8004/docs → "Lab" (needs `LAB_ENABLED=true`) |
+| Check for unused imports | `python -m pyflakes app tests scripts` |
+| New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types and CHECKs) |
+| Apply migrations | `alembic upgrade head` |
+| Models and DB in sync? | `alembic check` |
+
+Ports: 8000 Movie, 8001 SpendWise, 8002 Evently, 8003 Evently's fake push provider, **8004 Momentum**.
+
+## Reading Order for Phase 1
+
+1. `docs/PHASE_1_SUMMARY.md`, then `docs/LEARNING_NOTES.md` (all of Phase 1)
+2. `app/core/local_time.py`: instants vs local dates, DST
+3. `app/lab/time_lab.py` + `tests/test_time_lab.py`: the apps' bugs, proved
+4. `app/models/base.py` (`SyncColumnsMixin`) and `app/models/habit.py`: client ids, versions, tombstones, the CHECK and its NULL trap
+5. `app/schemas/habit.py`: the schedule as a sealed type; PUT vs PATCH
+6. `app/repositories/habit_repository.py` + `app/services/habit_service.py`: create-or-replace and its race
+7. `tests/test_habits.py`: every rule, including the known "lost update" gap

@@ -1,6 +1,19 @@
+from app.services.achievement_service import AchievementService
 from app.services.auth_service import AuthService
 from app.services.entry_service import EntryService
+from app.services.goal_service import GoalService
 from app.services.habit_service import HabitService
+from app.services.routine_service import RoutineService
+from app.services.search_service import SearchService
 from app.services.settings_service import SettingsService
 
-__all__ = ["AuthService", "EntryService", "HabitService", "SettingsService"]
+__all__ = [
+    "AchievementService",
+    "AuthService",
+    "EntryService",
+    "GoalService",
+    "HabitService",
+    "RoutineService",
+    "SearchService",
+    "SettingsService",
+]

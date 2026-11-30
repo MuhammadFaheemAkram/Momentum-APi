@@ -56,3 +56,41 @@ class EntryStatus(StrEnum):
 
     DONE = "DONE"
     SKIPPED = "SKIPPED"
+
+
+class RoutinePeriod(StrEnum):
+    """When a routine happens (Phase 3). Both apps use these three."""
+
+    MORNING = "MORNING"
+    EVENING = "EVENING"
+    CUSTOM = "CUSTOM"
+
+
+class GoalPeriod(StrEnum):
+    """
+    The window a goal counts in (Phase 3). A DAILY goal counts today only,
+    a WEEKLY one the user's current week (weekStart), a MONTHLY one the
+    calendar month. A new window simply starts at 0: no reset job.
+    """
+
+    DAILY = "DAILY"
+    WEEKLY = "WEEKLY"
+    MONTHLY = "MONTHLY"
+
+
+class GoalMode(StrEnum):
+    """
+    Where a goal's count comes from (Phase 3):
+
+        MANUAL      the user sets it ("read 12 books this month": 4)
+        HABIT       completed days of ONE habit in the window ("work out 4 times this week")
+        ALL_HABITS  completed habit-days of ALL habits in the window ("complete 5 habits today")
+
+    Both apps only had MANUAL counters that never reset. HABIT and
+    ALL_HABITS are DERIVED from check-ins, like streaks: always right,
+    nothing to keep in sync.
+    """
+
+    MANUAL = "MANUAL"
+    HABIT = "HABIT"
+    ALL_HABITS = "ALL_HABITS"

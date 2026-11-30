@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import insert, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import settings
@@ -37,7 +37,8 @@ import app.core.rate_limit as rate_limit_module  # noqa: E402  (an alias: `app` 
 from app.core.database import create_db_engine, get_db  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Base, User, UserSettings  # noqa: E402
+from app.domain.achievements import DEFAULT_ACHIEVEMENTS  # noqa: E402
+from app.models import AchievementDefinition, Base, User, UserSettings  # noqa: E402
 
 if settings.test_database_url is None:
     raise RuntimeError("Set TEST_DATABASE_URL in .env before running the tests.")
@@ -63,6 +64,10 @@ async def create_test_tables():
     async with test_engine.begin() as connection:
         await connection.run_sync(Base.metadata.drop_all)
         await connection.run_sync(Base.metadata.create_all)
+        # Phase 3: the badges. The migration inserts them in real databases;
+        # create_all() makes empty tables, so the tests insert the same list.
+        # (achievement_definitions is NOT truncated after each test.)
+        await connection.execute(insert(AchievementDefinition), DEFAULT_ACHIEVEMENTS)
     yield
     async with test_engine.begin() as connection:
         await connection.run_sync(Base.metadata.drop_all)
@@ -106,7 +111,10 @@ async def clean_tables():
     yield
     async with test_engine.begin() as connection:
         await connection.execute(
-            text("TRUNCATE users, user_settings, refresh_tokens, habits, habit_entries, rate_limit_counters CASCADE")
+            text(
+                "TRUNCATE users, user_settings, refresh_tokens, habits, habit_entries, routines, routine_items, "
+                "routine_checks, goals, goal_progress, user_achievements, rate_limit_counters CASCADE"
+            )
         )
 
 

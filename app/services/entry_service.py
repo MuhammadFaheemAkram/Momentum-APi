@@ -45,6 +45,7 @@ from app.models import EntryStatus, Habit, HabitEntry, User
 from app.repositories import HabitRepository
 from app.repositories.entry_repository import EntryRepository
 from app.schemas.entry import CheckInResponse, EntryPut, EntryResponse, TodayResponse
+from app.services.achievement_service import AchievementService
 from app.services.habit_service import DELETED_MESSAGE, NOT_FOUND_MESSAGE, HabitService
 
 # The first time zone to reach each new day (UTC+14, no daylight saving).
@@ -96,9 +97,16 @@ class EntryService:
             if changed:
                 entry.version = entry.version + 1
 
+        # Phase 3: the rules engine, in THIS transaction (app/services/achievement_service.py).
+        await self.db.flush()  # send the entry first, so the engine's queries see it
+        new_achievements = await AchievementService(self.db, self.user).evaluate(await self.habit_service.calendar())
+
         await self.db.commit()
         habit_response = (await self.habit_service.respond([habit]))[0]
-        return CheckInResponse(entry=EntryResponse.of(entry), habit=habit_response), created
+        return (
+            CheckInResponse(entry=EntryResponse.of(entry), habit=habit_response, new_achievements=new_achievements),
+            created,
+        )
 
     async def delete(self, habit_id: uuid.UUID, local_date: date) -> None:
         """Undo a day. Repeat-safe: a second DELETE is a no-op (204)."""

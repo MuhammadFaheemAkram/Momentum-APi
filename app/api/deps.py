@@ -24,7 +24,16 @@ from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import InvalidTokenError, decode_access_token
 from app.models import User
 from app.repositories import UserRepository
-from app.services import AuthService, EntryService, HabitService, SettingsService
+from app.services import (
+    AchievementService,
+    AuthService,
+    EntryService,
+    GoalService,
+    HabitService,
+    RoutineService,
+    SearchService,
+    SettingsService,
+)
 
 # "An AsyncSession, created by get_db()".
 DbSession = Annotated[AsyncSession, Depends(get_db)]
@@ -79,7 +88,27 @@ async def get_entry_service(db: DbSession, user: CurrentUser) -> EntryService:
     return EntryService(db, user)
 
 
+async def get_routine_service(db: DbSession, user: CurrentUser) -> RoutineService:
+    return RoutineService(db, user)
+
+
+async def get_goal_service(db: DbSession, user: CurrentUser) -> GoalService:
+    return GoalService(db, user)
+
+
+async def get_achievement_service(db: DbSession, user: CurrentUser) -> AchievementService:
+    return AchievementService(db, user)
+
+
+async def get_search_service(db: DbSession, user: CurrentUser) -> SearchService:
+    return SearchService(db, user)
+
+
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 SettingsServiceDep = Annotated[SettingsService, Depends(get_settings_service)]
 HabitServiceDep = Annotated[HabitService, Depends(get_habit_service)]
 EntryServiceDep = Annotated[EntryService, Depends(get_entry_service)]
+RoutineServiceDep = Annotated[RoutineService, Depends(get_routine_service)]
+GoalServiceDep = Annotated[GoalService, Depends(get_goal_service)]
+AchievementServiceDep = Annotated[AchievementService, Depends(get_achievement_service)]
+SearchServiceDep = Annotated[SearchService, Depends(get_search_service)]

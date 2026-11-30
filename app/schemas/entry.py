@@ -15,6 +15,7 @@ from typing import Annotated
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
 from app.models import EntryStatus, HabitEntry
+from app.schemas.achievement import AchievementResponse
 from app.schemas.common import CamelModel
 from app.schemas.habit import HabitResponse
 
@@ -61,10 +62,12 @@ class CheckInResponse(CamelModel):
     """
     PUT .../entries/{date} answers with the entry AND the habit with fresh
     stats, so the app can update the streak on screen without a second request.
+    Phase 3: plus the badges THIS check-in unlocked (usually none).
     """
 
     entry: EntryResponse
     habit: HabitResponse
+    new_achievements: list[AchievementResponse] = []
 
 
 class TodayResponse(CamelModel):

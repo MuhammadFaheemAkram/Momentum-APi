@@ -15,9 +15,9 @@ This is the fourth backend in the learning path:
 | Phase | | |
 | --- | --- | --- |
 | 1 | Foundation, auth, settings with time zone, habits with **client-generated ids**, the schedule model, the **time lab** | ✅ Done ([summary](docs/PHASE_1_SUMMARY.md)) |
-| 2 | Check-ins and streaks: schedule-aware rules, **gaps-and-islands SQL** checked against Python with **Hypothesis**, `/today` | ✅ Done, in review ([summary](docs/PHASE_2_SUMMARY.md)) |
-| 3 | Routines (fractional indexing), goals, achievements, search | ⏳ Next |
-| 4 | Sync I: change feed, the commit-order gap, ETag / If-Match | |
+| 2 | Check-ins and streaks: schedule-aware rules, **gaps-and-islands SQL** checked against Python with **Hypothesis**, `/today` | ✅ Done ([summary](docs/PHASE_2_SUMMARY.md)) |
+| 3 | Routines with **fractional indexing**, goals in **period windows**, an **achievement rules engine** (exactly-once unlocks, backfill), search | ✅ Done, in review ([summary](docs/PHASE_3_SUMMARY.md)) |
+| 4 | Sync I: change feed, the commit-order gap, ETag / If-Match | ⏳ Next |
 | 5 | Sync II: push, conflicts, the convergence harness | |
 | 6 | Analytics at scale (1M rows, rollups vs Redis cache) | |
 | 7 | Jobs (arq on Redis), per-time-zone scheduling, data lifecycle | |
@@ -44,16 +44,18 @@ momentum-api/
 │   │   ├── clock.py            ← THE clock: every "now" comes from here (tests freeze it)
 │   │   ├── local_time.py       ← instants ↔ local dates, DST gaps and folds
 │   │   └── ...                 ← config, async database, errors, logging, middleware, security, rate limits (from Evently)
-│   ├── domain/streaks.py       ← the streak rules in plain Python (the reference)
-│   ├── models/                 ← users, user_settings, habits, habit_entries (+ the sync columns), refresh tokens, rate limits
+│   ├── domain/                 ← pure rules: streaks, ranks (fractional indexing), goal windows, achievements
+│   ├── models/                 ← users, settings, habits, entries, routines (+ items, checks), goals (+ progress), achievements
 │   ├── schemas/                ← JSON shapes; the habit schedule is a discriminated union
-│   ├── repositories/           ← async queries; stats_repository.py = streaks in ONE SQL query
-│   ├── services/               ← auth, settings, habits, check-ins + today
+│   ├── repositories/           ← async queries; stats_repository.py = streaks in ONE SQL query; synced_repository.py = generic create-or-replace
+│   ├── services/               ← auth, settings, habits, check-ins + today, routines, goals, achievements, search
 │   ├── lab/time_lab.py         ← both apps' date bugs, reproduced
-│   └── api/routes/             ← auth, settings, habits, entries, today, health, lab
+│   └── api/routes/             ← auth, settings, habits, entries, today, routines, goals, achievements, search, health, lab
 ├── alembic/                    ← migrations (async env.py)
-├── scripts/seed_demo_data.py   ← demo@momentum.app: the apps' 5 demo habits + 2 weeks of check-ins
-├── tests/                      ← 134 async tests (incl. Hypothesis)
+├── scripts/
+│   ├── seed_demo_data.py       ← demo@momentum.app: 5 habits, 2 weeks of check-ins, 2 routines, 3 goals
+│   └── backfill_achievements.py ← unlock badges users already earned (after adding a badge)
+├── tests/                      ← 188 async tests (incl. Hypothesis)
 └── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
 ```
 
@@ -103,12 +105,22 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgre
 | A new habit id for Swagger | `python3 -c "import uuid; print(uuid.uuid4())"` |
 | The time lab | http://127.0.0.1:8004/docs → "Lab" (needs `LAB_ENABLED=true`) |
 | SQL vs Python streaks, with statistics | `pytest tests/test_streak_equivalence.py --hypothesis-show-statistics` |
+| Unlock already-earned badges | `python -m scripts.backfill_achievements` |
 | Check for unused imports | `python -m pyflakes app tests scripts` |
 | New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types and CHECKs) |
 | Apply migrations | `alembic upgrade head` |
 | Models and DB in sync? | `alembic check` |
 
 Ports: 8000 Movie, 8001 SpendWise, 8002 Evently, 8003 Evently's fake push provider, **8004 Momentum**.
+
+## Reading Order for Phase 3
+
+1. `docs/PHASE_3_SUMMARY.md`, then `docs/LEARNING_NOTES.md` sections 21–29
+2. `app/domain/ranks.py` + `tests/test_ranks.py`: fractional indexing
+3. `app/models/routine.py` (`COLLATE "C"`) + `app/services/routine_service.py` (move) + `tests/test_routines.py`
+4. `app/models/goal.py` + `app/domain/periods.py` + `app/services/goal_service.py`: windows instead of resets
+5. `app/domain/achievements.py` + `app/services/achievement_service.py` + `tests/test_achievements.py`: the engine, exactly once, backfill
+6. `app/services/search_service.py`: ILIKE and escaping
 
 ## Reading Order for Phase 2
 

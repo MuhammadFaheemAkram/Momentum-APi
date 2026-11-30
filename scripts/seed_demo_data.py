@@ -14,6 +14,9 @@ Phase 2: also about two weeks of check-ins, ending YESTERDAY in the demo
 user's zone (so today is still open on the Today screen). Entries are keyed
 by (habit, day) and go through the same PUT logic, so re-running on the same
 day changes nothing; on a later day it fills in the newer days.
+
+Phase 3: the apps' two routines and three goals (ids from uuid5 too), and
+the badges the demo history has earned (the same engine as a check-in).
 """
 
 import asyncio
@@ -22,13 +25,14 @@ from datetime import date, time, timedelta
 
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
-from app.core.security import hash_password
-from app.models import User, UserSettings
-from app.repositories import UserRepository
 from app.core.local_time import local_today
-from app.models import EntryStatus
+from app.core.security import hash_password
+from app.models import EntryStatus, User, UserSettings
+from app.repositories import UserRepository
 from app.schemas import EntryPut, HabitPut
-from app.services import EntryService, HabitService
+from app.schemas.goal import GoalProgressPut, GoalPut
+from app.schemas.routine import RoutineItemPut, RoutinePut
+from app.services import AchievementService, EntryService, GoalService, HabitService, RoutineService
 
 DEMO_EMAIL = "demo@momentum.app"
 # A fixed namespace: uuid5(namespace, "Drink Water") is the same on every run and every machine.
@@ -92,6 +96,53 @@ DEMO_HISTORY = {
 }
 
 
+# The iOS seed's routines (Android's are the same idea).
+DEMO_ROUTINES = {
+    "Morning Routine": ("MORNING", ["Make the bed", "Drink a glass of water", "10 minutes of stretching", "Plan the day"]),
+    "Evening Routine": ("EVENING", ["Tidy the desk", "Journal for 5 minutes", "Read a book"]),
+}
+
+
+def demo_id(name: str) -> uuid.UUID:
+    return uuid.uuid5(DEMO_NAMESPACE, name)
+
+
+async def seed_routines_and_goals(db, user) -> None:
+    routines = RoutineService(db, user)
+    for title, (period, steps) in DEMO_ROUTINES.items():
+        routine_id = demo_id(title)
+        await routines.put(routine_id, RoutinePut(title=title, period=period))
+        for step in steps:
+            # No rank: a new step goes to the end (V, l, t, x...); an existing one stays put.
+            linked = demo_id("Drink Water") if step == "Drink a glass of water" else None
+            await routines.put_item(
+                routine_id, demo_id(f"{title}/{step}"), RoutineItemPut(title=step, linked_habit_id=linked)
+            )
+
+    goals = GoalService(db, user)
+    await goals.put(
+        demo_id("goal:daily"),
+        GoalPut(title="Complete 5 habits today", period="DAILY", target_count=5, mode="ALL_HABITS"),
+    )
+    await goals.put(
+        demo_id("goal:weekly"),
+        GoalPut(
+            title="Work out 4 times this week", period="WEEKLY", target_count=4, mode="HABIT",
+            habit_id=demo_id("Morning Run"),
+        ),
+    )
+    await goals.put(
+        demo_id("goal:monthly"),
+        GoalPut(title="Read 12 books this month", period="MONTHLY", target_count=12, mode="MANUAL"),
+    )
+    await goals.set_progress(demo_id("goal:monthly"), GoalProgressPut(count=4))
+    print(f"  routines: {len(await routines.list())}, goals: {len(await goals.list())}")
+
+    unlocked = await AchievementService(db, user).evaluate()
+    await db.commit()
+    print(f"  badges unlocked now: {[badge.code for badge in unlocked] or 'none new'}")
+
+
 async def seed() -> None:
     if not settings.demo_user_password:
         raise SystemExit("Set DEMO_USER_PASSWORD in .env first.")
@@ -129,6 +180,7 @@ async def seed() -> None:
                     await entries.put(habit_id, day, EntryPut(status=EntryStatus.DONE))
                 elif symbol == "S":
                     await entries.put(habit_id, day, EntryPut(status=EntryStatus.SKIPPED, note="Travelling"))
+        await seed_routines_and_goals(db, user)
         for habit in await HabitService(db, user).list(archived=False):
             stats = habit.stats
             print(f"  {habit.title}: streak {stats.current_streak} {stats.streak_unit.lower()}, rate {stats.completion_rate}")

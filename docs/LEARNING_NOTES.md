@@ -272,3 +272,79 @@ Every habit response carries stats. Computing them per habit would be 1 query fo
 ### 20. A `domain` package breaks an import cycle
 
 `schemas/habit.py` needed the streak types, which lived in `services/`. Importing anything in `services` runs `services/__init__.py`, which imports the habit service, which imports `schemas/habit.py`: a cycle. Pure rules now live in `app/domain/`, which imports nothing from schemas or services. Android: the `domain` module that doesn't depend on `data` or `ui`.
+
+---
+
+## Phase 3: Routines, Goals, Achievements, Search
+
+### 21. Fractional indexing
+
+Integer positions (`sortOrder` 0, 1, 2, 3) make a move rewrite every item in between. Two offline devices moving different items rewrite overlapping rows, and one move is partly lost.
+
+A **rank** is a string that sorts between its neighbours ("between 1 and 2 there's 1.5"):
+
+```text
+V Bed   l Water   t Stretch           move Stretch to the top: rank_between(None, "V") = "G"
+G Stretch   V Bed   l Water           one row changed
+```
+
+- Digits are base 62 (`0-9A-Za-z`, already in ASCII order). No trailing `0` ("V" and "V0" are the same fraction).
+- When neighbouring digits leave no room (`V`, `W`), go one level deeper: `VV`.
+- Ranks grow slowly when you keep inserting in the same gap; real apps rebalance once in a while.
+- The phones compute ranks themselves offline, so the algorithm must give **identical** results in Python, Kotlin and Swift. Python's `round()` rounds halves to even (`round(2.5) == 2`), the others round up: hence the integer formula `(low + high + 1) // 2` and a shared test vector in `tests/test_ranks.py`.
+- Ties can happen (two offline phones picked the same rank): order by `(rank, id)` so every device agrees.
+
+### 22. Collation: how a database compares text
+
+PostgreSQL's default collation here is `en_US.UTF-8`: dictionary order, "a" before "Z", case ignored at first. Ranks need **byte order** ("Z" = 90 < "a" = 97), so the column is `String(64, collation="C")`. Without it even a plain append list (V, l, t) comes back as l, t, V: six tests failed when I removed it.
+
+Kotlin: `compareTo` on Strings is already code-point order; SQL isn't unless you say so.
+
+### 23. Period windows instead of reset jobs
+
+A goal's progress belongs to a **window**: `(goal_id, period_start)` is the key. When a new week begins, its row doesn't exist yet, so the count is 0. Old windows stay as history.
+
+A "reset at midnight" job has to answer *whose* midnight (users live in every zone), what if it didn't run, and what about a phone that was offline over the weekend. The window design has none of those questions.
+
+HABIT and ALL_HABITS goals store nothing: they count completed check-ins inside the window on read, like streaks.
+
+### 24. Rules as data
+
+A badge is a **row**: a rule kind + a threshold. The kinds are code (`app/domain/achievements.py`); the badges are data. A new "100-day streak" is one migration row and a backfill, with no app release. Both apps had the 5 badges hard-coded, with different ids.
+
+`rule_kind` is a plain string column, not a PostgreSQL ENUM: adding a kind then needs no `ALTER TYPE` migration.
+
+A **data migration** inserts the initial rows. It copies the list instead of importing it: a migration must do the same thing forever, even after the app's list changes.
+
+### 25. Side effects in the same transaction
+
+The engine runs inside the check-in's transaction, after a `flush()` (so its queries see the new entry) and before the single `commit()`:
+- instant feedback: the 7th tick returns `newAchievements: [streak_7]`;
+- all-or-nothing: never a badge without its check-in.
+
+A background job would be the choice if the check were slow; Phase 7 has jobs for things like the daily summary.
+
+### 26. Exactly once with `ON CONFLICT DO NOTHING RETURNING`
+
+Two check-ins of **different** habits hold different habit locks, so they can run the engine at the same moment and both decide "first completion is earned". Both INSERT `(user, code)`:
+- the first gets a row back from `RETURNING` → it reports the badge;
+- the second **waits** for the first transaction, conflicts, does nothing, and `RETURNING` gives nothing → it reports nothing.
+
+A plain INSERT would fail the second **check-in** with a 409. The test forces the overlap (a 0.2 s pause inside the engine), and I checked that it fails without `ON CONFLICT`.
+
+### 27. Backfills
+
+A new badge must reach users who **already** earned it. `scripts/backfill_achievements.py` runs the same `evaluate()` for every user:
+- keyset paging (`WHERE id > last ORDER BY id LIMIT n`), never OFFSET;
+- one transaction per user (a crash halfway keeps the work done; no long locks);
+- repeat-safe, even while users are checking in (the same `ON CONFLICT` rule).
+
+### 28. Search with LIKE: escape the wildcards
+
+`ILIKE '%run%'` over a user's few hundred rows is microseconds; full-text search (Evently) pays off on a big shared catalogue, and `pg_trgm` only if one user had huge data. Measure before adding indexes.
+
+The value is a bound parameter, so there's no SQL injection. But `%` and `_` are still **wildcards** inside the pattern: a search for `my_habit` would match "my habit", and `100%` would match "1000 steps". `like_pattern()` escapes `\`, `%` and `_` first, and the query says `ESCAPE '\'`.
+
+### 29. A generic repository
+
+Phase 1's create-or-replace (lock, insert-if-absent, ownership, tombstone, version bump on real change) now exists once, as `SyncedRepository[Model]` (`app/repositories/synced_repository.py`), for routines, items and goals. Kotlin: `class SyncedDao<T : SyncedEntity>`.

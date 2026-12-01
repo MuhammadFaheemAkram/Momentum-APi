@@ -23,8 +23,9 @@ This is the fourth backend in the learning path:
 | 7 | Jobs with **arq on Redis**: 21:00 **in each user's zone** (DST-safe), nudges, badge pushes, retries and dead letters; streamed export, account deletion, reset, purges with a **sync horizon** | ✅ Done ([summary](docs/PHASE_7_SUMMARY.md)) |
 | 8 | Production: **Docker Compose run for real** on Colima, `/ready`, **Prometheus metrics** (multiprocess), graceful worker shutdown, a **sync load test** (90 devices, all converge), a **backup and restore drill** with a new sync epoch | ✅ Done ([summary](docs/PHASE_8_SUMMARY.md)) |
 | 9 | Android app 8A: auth, Room v2 + **outbox**, the **sync engine** in WorkManager; two devices offline converge (verified live) | ✅ Done (Android `docs/PHASE_8A_SUMMARY.md`, branch `feature/api-binding`) |
-| 10 | Android app 8B: this API's read models cached with **ETags** (304s), settings synced, notifications, search, another device's edits on app open; the first real Room migration, verified by a live 8A → 8B update | ✅ Done, in review (Android `docs/PHASE_8B_SUMMARY.md`) |
-| 11–12 | iOS app on the API (app phases 8A/8B) | ⏳ Next |
+| 10 | Android app 8B: this API's read models cached with **ETags** (304s), settings synced, notifications, search, another device's edits on app open; the first real Room migration, verified by a live 8A → 8B update | ✅ Done (Android `docs/PHASE_8B_SUMMARY.md`) |
+| 11 | iOS app 8A: auth (Keychain), SwiftData v2 + **outbox**, the **sync engine**; login download, offline edit and another device's edit verified live (`compare_ios` CONVERGED) | ✅ Done, in review (iOS `docs/PHASE_8A_SUMMARY.md`, branch `feature/api-binding`) |
+| 12 | iOS app 8B: read models, settings, search; Android + iOS + Swagger converge | ⏳ Next |
 
 The full plan, with the reasons for each decision: [docs/ROADMAP.md](docs/ROADMAP.md).
 Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).
@@ -70,7 +71,8 @@ momentum-api/
 │   ├── keepalive_race.py       ← reproduces the keep-alive race the load test found (Phase 8)
 │   ├── backup_drill.sh         ← pg_dump, restore into a new DB, compare every table (Phase 8)
 │   ├── after_restore.py        ← the last step of any restore: a new sync epoch (Phase 8)
-│   └── compare_phone.py        ← the Android app's Room database vs a fresh download (Android 8A)
+│   ├── compare_phone.py        ← the Android app's Room database vs a fresh download (Android 8A)
+│   └── compare_ios.py          ← the iOS simulator app's SwiftData store vs a fresh download (iOS 8A)
 ├── tests/                      ← 343 async tests (incl. Hypothesis: streaks, merge rules, the convergence harness)
 ├── Dockerfile, .dockerignore   ← one image for api, worker, migrate, push (Phase 8)
 ├── docker-compose.yml          ← db, redis, migrate, api (2 processes), worker, push (Phase 8)
@@ -137,6 +139,7 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app), Redis (`brew 
 | Sync load test, inside the Docker network | `docker compose run --rm --no-deps migrate python -m scripts.load_sync --base-url http://api:8004` |
 | Backup and restore drill | `./scripts/backup_drill.sh` |
 | Does the emulator's app hold exactly the server's rows? (Android 8A) | `python -m scripts.compare_phone` |
+| Does the iOS simulator's app hold exactly the server's rows? (iOS 8A) | `python -m scripts.compare_ios` |
 | Check for unused imports | `python -m pyflakes app tests scripts` |
 | New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types and CHECKs) |
 | Apply migrations | `alembic upgrade head` |

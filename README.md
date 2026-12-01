@@ -19,9 +19,9 @@ This is the fourth backend in the learning path:
 | 3 | Routines with **fractional indexing**, goals in **period windows**, an **achievement rules engine** (exactly-once unlocks, backfill), search | ✅ Done ([summary](docs/PHASE_3_SUMMARY.md)) |
 | 4 | Sync I: per-user change counter, **the commit-order gap**, `GET /sync/changes`, ETag/304 and If-Match/412 | ✅ Done ([summary](docs/PHASE_4_SUMMARY.md)) |
 | 5 | Sync II: `POST /sync/push`, **exactly-once mutations**, a **three-way field merge** with rules per type, the **convergence harness** | ✅ Done ([summary](docs/PHASE_5_SUMMARY.md)) |
-| 6 | Analytics at scale: dashboard, analytics, heatmap; **2.6M seeded check-ins**, EXPLAIN, **Redis cache with version keys** vs rollups, measured | ✅ Done, in review ([summary](docs/PHASE_6_SUMMARY.md)) |
-| 7 | Jobs (arq on Redis), per-time-zone scheduling, data lifecycle | ⏳ Next |
-| 8 | Production: Docker Compose on Colima, metrics, sync load test, backup drill | |
+| 6 | Analytics at scale: dashboard, analytics, heatmap; **2.6M seeded check-ins**, EXPLAIN, **Redis cache with version keys** vs rollups, measured | ✅ Done ([summary](docs/PHASE_6_SUMMARY.md)) |
+| 7 | Jobs with **arq on Redis**: 21:00 **in each user's zone** (DST-safe), nudges, badge pushes, retries and dead letters; streamed export, account deletion, reset, purges with a **sync horizon** | ✅ Done, in review ([summary](docs/PHASE_7_SUMMARY.md)) |
+| 8 | Production: Docker Compose on Colima, metrics, sync load test, backup drill | ⏳ Next |
 | 9–10 | Android app on the API (app phases 8A/8B) | |
 | 11–12 | iOS app on the API (app phases 8A/8B) | |
 
@@ -32,7 +32,7 @@ Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).
 
 The same as Evently: FastAPI (`async def`), SQLAlchemy 2 `AsyncSession` + asyncpg, async Alembic, Pydantic v2 (camelCase JSON), pytest + pytest-asyncio + `httpx.AsyncClient`, Argon2id, JWT + rotating refresh tokens.
 
-Phase 2 added Hypothesis (property-based tests), Phase 6 Redis (`redis.asyncio`, the read cache). Arriving later: arq (Phase 7), Prometheus metrics and Docker on Colima (Phase 8).
+Phase 2 added Hypothesis (property-based tests), Phase 6 Redis (`redis.asyncio`, the read cache), Phase 7 **arq** (jobs and cron on Redis). Arriving later: Prometheus metrics and Docker on Colima (Phase 8).
 
 ## Project Structure
 
@@ -46,12 +46,16 @@ momentum-api/
 │   │   ├── versions.py         ← per-user change counter + the before_flush hook (Phase 4); lock_counter (Phase 5)
 │   │   ├── http_cache.py       ← ETag/304 and If-Match/412 (Phase 4)
 │   │   ├── redis.py            ← one shared Redis client, short timeouts (Phase 6)
+│   │   ├── queue.py            ← the API's best-effort enqueue (arq) (Phase 7)
+│   │   ├── push.py             ← the push client (from Evently) (Phase 7)
 │   │   └── ...                 ← config, async database (+ save(): who commits, Phase 5), errors, logging, middleware, security, rate limits (from Evently)
 │   ├── domain/                 ← pure rules: streaks, ranks (fractional indexing), goal windows, achievements, the three-way merge
 │   ├── models/                 ← users, settings, habits, entries, routines (+ items, checks), goals (+ progress), achievements, change counters, sync mutations
 │   ├── schemas/                ← JSON shapes; the habit schedule is a discriminated union
 │   ├── repositories/           ← async queries; stats_repository.py = streaks in ONE SQL query; analytics_repository.py = generate_series calendars; synced_repository.py = generic create-or-replace
 │   ├── services/               ← auth, settings, habits, check-ins + today, routines, goals, achievements, search, sync (pull) + push, analytics + read_cache (Phase 6)
+│   ├── jobs/                   ← Phase 7: worker.py (arq settings), notifications.py (schedule, dispatch, deliver), lifecycle.py (export, deletion, purge)
+│   ├── fakes/push_provider.py  ← a fake FCM/APNs on port 8005 (from Evently)
 │   ├── lab/time_lab.py         ← both apps' date bugs, reproduced
 │   └── api/routes/             ← auth, settings, habits, entries, today, routines, goals, achievements, search, sync, health, lab
 ├── alembic/                    ← migrations (async env.py)
@@ -60,7 +64,7 @@ momentum-api/
 │   ├── backfill_achievements.py ← unlock badges users already earned (after adding a badge)
 │   ├── seed_scale.py           ← 10,000 users / 2.6M check-ins in a separate *bench* database (Phase 6)
 │   └── benchmark_reads.py      ← p50/p95, cold vs warm, cache miss vs hit, rollup costs, throughput, EXPLAIN
-├── tests/                      ← 286 async tests (incl. Hypothesis: streaks, merge rules, the convergence harness)
+├── tests/                      ← 321 async tests (incl. Hypothesis: streaks, merge rules, the convergence harness)
 └── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
 ```
 
@@ -111,7 +115,10 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app), Redis (`brew 
 | The time lab | http://127.0.0.1:8004/docs → "Lab" (needs `LAB_ENABLED=true`) |
 | SQL vs Python streaks, with statistics | `pytest tests/test_streak_equivalence.py --hypothesis-show-statistics` |
 | A deep convergence run (2,000 random histories) | `SYNC_EXAMPLES=2000 pytest tests/test_convergence.py` |
-| Start Redis (the read cache; reads still work without it) | `brew services start redis` |
+| Start Redis (the read cache and the job queue) | `brew services start redis` |
+| Run the worker (jobs + cron), next to the API | `arq app.jobs.worker.WorkerSettings` |
+| Run the fake push provider (port 8005) | `uvicorn app.fakes.push_provider:app --port 8005` |
+| What the fake provider "delivered" | `curl http://127.0.0.1:8005/v1/messages` |
 | Benchmark the read models (bench DB, see PHASE_6_SUMMARY) | `python -m scripts.benchmark_reads --database-url <bench url>` |
 | Unlock already-earned badges | `python -m scripts.backfill_achievements` |
 | Check for unused imports | `python -m pyflakes app tests scripts` |
@@ -119,7 +126,16 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app), Redis (`brew 
 | Apply migrations | `alembic upgrade head` |
 | Models and DB in sync? | `alembic check` |
 
-Ports: 8000 Movie, 8001 SpendWise, 8002 Evently, 8003 Evently's fake push provider, **8004 Momentum**.
+Ports: 8000 Movie, 8001 SpendWise, 8002 Evently, 8003 Evently's fake push provider, **8004 Momentum**, **8005 Momentum's fake push provider**.
+
+## Reading Order for Phase 7
+
+1. `docs/PHASE_7_SUMMARY.md`, then `docs/LEARNING_NOTES.md` sections 55–63
+2. `app/models/notification.py`: why the outbox stays next to a queue
+3. `app/jobs/notifications.py` + `tests/test_scheduling.py`: one query for every time zone, DST
+4. the same file + `tests/test_delivery.py`: dispatch, deliver, retries, the dead letter
+5. `app/jobs/lifecycle.py` + `app/services/me_service.py` + `tests/test_lifecycle.py`: export, deletion, reset, purge and the sync horizon
+6. `app/jobs/worker.py` + `tests/test_worker.py`: arq itself, and the real start-up
 
 ## Reading Order for Phase 6
 

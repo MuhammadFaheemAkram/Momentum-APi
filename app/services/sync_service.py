@@ -35,6 +35,8 @@ doesn't need to hear it was deleted.
 A `since` ABOVE the counter means the phone remembers versions this server
 never gave out (a database restored from a backup, Phase 8). The answer is
 409 SYNC_RESET_REQUIRED: "throw your sync state away and bootstrap again".
+Phase 7: so does a `since` BELOW the purge horizon (tombstones it might not
+have seen were deleted for good: app/jobs/lifecycle.py).
 """
 
 from collections.abc import Callable
@@ -116,6 +118,16 @@ class SyncService:
         if since > counter:
             raise SyncResetRequiredError(
                 f"`since` ({since}) is ahead of this server ({counter}). Discard the local sync state and start from 0."
+            )
+        # Phase 7: deletions up to purged_version were PURGED (app/jobs/lifecycle.py).
+        # A phone that last synced before one of them can't learn about it any
+        # more: it must start over instead of silently keeping deleted rows.
+        purged = await self.db.scalar(
+            text("SELECT purged_version FROM user_change_counters WHERE user_id = :user_id"), {"user_id": self.user.id}
+        )
+        if since > 0 and purged and since < purged:
+            raise SyncResetRequiredError(
+                f"Deletions after version {since} have been purged. Discard the local sync state and start from 0."
             )
 
         found: list[tuple[int, Source, object]] = []

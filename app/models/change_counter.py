@@ -28,3 +28,7 @@ class UserChangeCounter(Base):
 
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     last_version: Mapped[int] = mapped_column(BigInteger)
+    # Phase 7: the highest version of a tombstone the purge job has DELETED for
+    # good. A phone whose `since` is below it may have missed a deletion, so the
+    # change feed asks it to start over (app/services/sync_service.py).
+    purged_version: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")

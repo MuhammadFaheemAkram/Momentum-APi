@@ -596,3 +596,83 @@ Here that buys ~25 ms for 1% of users, so they weren't built. The written trigge
 - `SCAN` (`scan_iter`) walks keys without blocking Redis; `KEYS` blocks it, so use `KEYS` only in a quick check at the terminal.
 
 Kotlin analogy: one shared `OkHttpClient`, never one per call.
+
+## Phase 7: Jobs, Notifications and the Data Lifecycle
+
+### 55. A job queue library: what arq gives you
+
+Evently built a worker by hand (poll, `SKIP LOCKED`, a semaphore, graceful stop). arq is that, as a library on Redis:
+- **a queue** (`enqueue_job("build_export", id)`, any worker picks it up);
+- **cron jobs** (with a lock, so several workers don't all run them);
+- **concurrency** (`max_jobs`) and **timeouts** per job;
+- **graceful shutdown** (SIGTERM: running jobs finish);
+- **job ids** for de-duplication.
+
+A job is just `async def job(ctx, ...)`, and `ctx` carries shared resources set up once in `on_startup`. That makes jobs easy to test: call them with your own `ctx`.
+
+Kotlin analogy: WorkManager, but for a server, with cron.
+
+### 56. A queue is not a transaction: keep the outbox
+
+"Commit the badge, then enqueue the push" loses the push if the process dies in between, or if Redis loses its data. What must not be lost is a **row**, committed with the change. Redis only says "do it now".
+
+A dispatcher (every 10 s) re-hands anything still PENDING, so a lost queue entry costs seconds, never a notification. The same goes for export and deletion requests: commit the row, enqueue as best effort, and the dispatcher catches stragglers.
+
+### 57. "9 pm local" for every user: one query, not a timer each
+
+`now AT TIME ZONE user.time_zone` gives each user's wall clock. Due = `local date + summary time`; send if `due <= wall clock < due + 3 h`, checking today and yesterday.
+
+| Case | What happens |
+| --- | --- |
+| A late worker | it still sends within 3 h, never at 4 am |
+| DST gap (02:30 doesn't exist) | 03:00 is past it, so it goes at 03:00 |
+| DST fold (01:30 twice) | the dedupe key per local date keeps it to once |
+
+Moving or changing the time needs nothing rescheduled: the next minute's query simply sees it.
+
+### 58. Exactly-once effects = at-least-once + idempotency
+
+Delivery across systems is at least once. Exactly once is built from:
+- **dedupe keys** on creation (`summary:<user>:<date>` + `ON CONFLICT DO NOTHING`);
+- **job ids** (`deliver:<id>:<attempt>`);
+- an **Idempotency-Key** to the push provider;
+- a **status check** at the start of every job ("not pending" → do nothing).
+
+### 59. Retries, backoff, dead letters, all on the row
+
+Keep retry state in PostgreSQL (attempts, `available_at`), not only in the queue:
+- **exponential backoff** (30 s × 2^(n−1)) with **jitter**, so retries don't all arrive at the same second;
+- after the maximum: **FAILED**, a dead letter kept with its error for someone to inspect.
+
+Decide **at send time** whether it's still true: a nudge about habits done meanwhile becomes SKIPPED.
+
+### 60. Streaming big files
+
+- **Export:** `stream_scalars(... .execution_options(yield_per=1000))` uses a server-side cursor (1,000 rows per round trip); each row is written as it arrives. Memory stays flat whatever the history.
+- **No half files:** write to `.partial`, then `os.replace()` (atomic).
+- **Download:** `FileResponse` reads in chunks.
+
+Kotlin analogy: a `Flow` collected into a file, not `toList()`.
+
+### 61. Deleting and resetting, the careful way
+
+**Account deletion:**
+- close the account **at once** (inactive, sessions revoked);
+- delete in the background in **batches** (short transactions, children before parents, the user last);
+- make the job safe to re-run, and refuse to delete an account that didn't ask.
+
+**Reset progress** is a synced change, so it tombstones rows. One bulk UPDATE skips the ORM's version hook, so it takes a **range** of versions from the counter (`allocate_versions`) and numbers rows with `row_number()`.
+
+### 62. Purging tombstones in a sync system
+
+Tombstones exist so devices learn about deletions; purge them after 90 days, but:
+- **record the horizon** (`purged_version`). A phone whose `since` is below it gets 409 `SYNC_RESET_REQUIRED` instead of silently keeping deleted rows;
+- **keep tombstones that something references.** Deleting them would CASCADE into child rows without new versions.
+
+Other data has simpler retention: handled sync mutations after 30 days, old notifications after 90, export files after 24 h.
+
+### 63. Test the real start-up too
+
+The tests imported `app.main` first, so they never hit a circular import that broke `arq app.jobs.worker.WorkerSettings`, which imports the worker first. A test that runs `python -c "import app.jobs.worker"` in a fresh process reproduces the real start.
+
+Similar check: after `pip install`, run `pip check` and re-run the tests. Installing arq silently downgraded redis-py.

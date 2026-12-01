@@ -6,6 +6,7 @@ Android analogy: BuildConfig / local.properties. Values that change per
 environment (dev, test, production) live here, never hard-coded in the code.
 """
 
+from datetime import time
 from pathlib import Path
 
 from pydantic import Field
@@ -70,6 +71,31 @@ class Settings(BaseSettings):
     # entry unreachable by itself (app/services/read_cache.py).
     read_cache_enabled: bool = True
     read_cache_ttl_seconds: int = Field(default=24 * 3600, ge=1)
+
+    # --- Background jobs (Phase 7: arq on Redis, app/jobs/) -----------------
+    # How many jobs one worker process runs at the same time.
+    worker_max_jobs: int = Field(default=20, ge=1)
+    # The push provider (a FAKE one: app/fakes/push_provider.py, port 8005).
+    push_provider_url: str = "http://127.0.0.1:8005"
+    push_timeout_seconds: float = Field(default=5.0, gt=0)
+    # A failed push is retried after base x 2^(attempt - 1) seconds (+ jitter),
+    # and becomes FAILED (the dead letter) after this many attempts.
+    notification_max_attempts: int = Field(default=5, ge=1)
+    notification_retry_base_seconds: float = Field(default=30, ge=0)
+    # Once handed to a job, a notification isn't handed out again for this long.
+    notification_lease_seconds: float = Field(default=120, gt=0)
+    # The missed-habit nudge: this LOCAL time in every user's zone.
+    nudge_local_time: time = time(18, 0)  # NUDGE_LOCAL_TIME=18:00 in .env
+    # A summary or nudge that couldn't go at its time (worker down) is still sent
+    # up to this many hours late; after that it's dropped (a 21:00 summary at 04:00 is noise).
+    schedule_window_hours: int = Field(default=3, ge=1, le=23)
+    # Data exports: where files go, and how long they stay downloadable.
+    export_dir: str = str(PROJECT_ROOT / "var" / "exports")
+    export_ttl_hours: int = Field(default=24, ge=1)
+    # Retention (the nightly purge): tombstones, handled sync mutations, old notifications.
+    tombstone_retention_days: int = Field(default=90, ge=1)
+    sync_mutation_retention_days: int = Field(default=30, ge=1)
+    notification_retention_days: int = Field(default=90, ge=1)
 
     # The TIME LAB (/lab/time/...): reproduces the apps' date bugs.
     # Development only: never switch it on in production.

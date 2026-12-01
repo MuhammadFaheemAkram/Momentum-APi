@@ -138,7 +138,7 @@ async def seed_routines_and_goals(db, user) -> None:
     await goals.set_progress(demo_id("goal:monthly"), GoalProgressPut(count=4))
     print(f"  routines: {len(await routines.list())}, goals: {len(await goals.list())}")
 
-    unlocked = await AchievementService(db, user).evaluate()
+    unlocked = await AchievementService(db, user).evaluate(notify=False)  # no pushes for seeded history
     await db.commit()
     print(f"  badges unlocked now: {[badge.code for badge in unlocked] or 'none new'}")
 

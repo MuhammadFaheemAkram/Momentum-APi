@@ -3,6 +3,7 @@ from app.services.analytics_service import AnalyticsService
 from app.services.auth_service import AuthService
 from app.services.entry_service import EntryService
 from app.services.goal_service import GoalService
+from app.services.me_service import MeService
 from app.services.habit_service import HabitService
 from app.services.routine_service import RoutineService
 from app.services.search_service import SearchService
@@ -16,6 +17,7 @@ __all__ = [
     "AuthService",
     "EntryService",
     "GoalService",
+    "MeService",
     "HabitService",
     "RoutineService",
     "SearchService",

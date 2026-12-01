@@ -35,6 +35,7 @@ from app.services import (
     SearchService,
     SettingsService,
     AnalyticsService,
+    MeService,
     PushService,
     SyncService,
 )
@@ -136,6 +137,10 @@ async def get_analytics_service(db: DbSession, user: CurrentUser) -> AnalyticsSe
     return AnalyticsService(db, user)
 
 
+async def get_me_service(db: DbSession, user: CurrentUser) -> MeService:
+    return MeService(db, user)
+
+
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 SettingsServiceDep = Annotated[SettingsService, Depends(get_settings_service)]
 HabitServiceDep = Annotated[HabitService, Depends(get_habit_service)]
@@ -147,3 +152,4 @@ SearchServiceDep = Annotated[SearchService, Depends(get_search_service)]
 SyncServiceDep = Annotated[SyncService, Depends(get_sync_service)]
 PushServiceDep = Annotated[PushService, Depends(get_push_service)]
 AnalyticsServiceDep = Annotated[AnalyticsService, Depends(get_analytics_service)]
+MeServiceDep = Annotated[MeService, Depends(get_me_service)]

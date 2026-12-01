@@ -128,7 +128,7 @@ async def clean_tables():
         await connection.execute(
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, habits, habit_entries, routines, routine_items, "
-                "routine_checks, goals, goal_progress, user_achievements, user_change_counters, sync_mutations, rate_limit_counters CASCADE"
+                "routine_checks, goals, goal_progress, user_achievements, user_change_counters, sync_mutations, notifications, data_exports, rate_limit_counters CASCADE"
             )
         )
 
@@ -201,3 +201,49 @@ async def db():
     """A session on the test database, for tests that look at rows directly."""
     async with TestSessionLocal() as session:
         yield session
+
+
+# ---------------------------------------------------------------------------
+# Phase 7: running background jobs in tests
+# ---------------------------------------------------------------------------
+# A job is a plain async function taking `ctx`. Tests call it directly with a
+# ctx like the worker's (app/jobs/worker.py): the TEST database, a push client
+# talking to a fake provider IN MEMORY, and a queue that only records.
+# tests/test_worker.py runs the real arq worker once, end to end.
+
+
+class RecordingQueue:
+    """Stands in for arq's ArqRedis: records enqueue_job() calls; a repeated job id is ignored, as in arq."""
+
+    def __init__(self):
+        self.jobs: list[tuple[str, tuple, str | None]] = []
+        self._ids: set[str] = set()
+
+    async def enqueue_job(self, function: str, *args, _job_id: str | None = None):
+        if _job_id is not None and _job_id in self._ids:
+            return None
+        if _job_id is not None:
+            self._ids.add(_job_id)
+        self.jobs.append((function, args, _job_id))
+        return object()
+
+    def args_of(self, function: str) -> list[tuple]:
+        return [args for name, args, _ in self.jobs if name == function]
+
+
+@pytest.fixture
+def push_provider():
+    """A fresh fake FCM/APNs (app/fakes/push_provider.py): instant, reliable, unless a test changes it."""
+    from app.fakes.push_provider import create_push_provider
+
+    return create_push_provider(latency_seconds=0, failure_rate=0, seed=1)
+
+
+@pytest.fixture
+async def job_ctx(push_provider):
+    from app.core.push import PushClient, create_push_http_client
+
+    http = create_push_http_client("http://push", 5, transport=ASGITransport(app=push_provider))
+    ctx = {"sessions": TestSessionLocal, "push": PushClient(http), "redis": RecordingQueue()}
+    yield ctx
+    await http.aclose()

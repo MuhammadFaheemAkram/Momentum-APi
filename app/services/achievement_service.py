@@ -38,6 +38,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.jobs.notifications import add_achievement_notification
 from app.domain.achievements import AchievementFacts, fact_value, is_earned
 from app.domain.streaks import StreakUnit
 from app.models import AchievementDefinition, EntryStatus, Habit, HabitEntry, User, UserAchievement
@@ -78,10 +79,15 @@ class AchievementService:
             consistency_total=sum(stats.rate_total for stats in all_stats),
         )
 
-    async def evaluate(self, calendar: UserCalendar | None = None) -> list[AchievementResponse]:
+    async def evaluate(self, calendar: UserCalendar | None = None, notify: bool = True) -> list[AchievementResponse]:
         """
         Unlock every badge that is earned and not unlocked yet. Returns the
         NEWLY unlocked ones. Does NOT commit: the caller's transaction does.
+
+        Phase 7: each unlock also adds an ACHIEVEMENT push to the outbox, in
+        this same transaction (app/jobs/notifications.py). notify=False for
+        the backfill and the demo seed: badges for OLD history shouldn't buzz
+        thousands of phones at once.
         """
         locked = list(
             await self.db.scalars(
@@ -115,6 +121,8 @@ class AchievementService:
             if unlocked_at is None:
                 continue  # another request unlocked it a moment ago: not ours to report
             logger.info("Achievement unlocked: %s", definition.code)
+            if notify:
+                await add_achievement_notification(self.db, self.user.id, definition.code)
             unlocked.append(self._response(definition, facts, unlocked_at))
         return unlocked
 
@@ -175,7 +183,7 @@ async def backfill(session_factory, batch_size: int = 200) -> int:
             return unlocked
         for user in users:
             async with session_factory() as session:
-                new = await AchievementService(session, user).evaluate()
+                new = await AchievementService(session, user).evaluate(notify=False)
                 await session.commit()
                 unlocked += len(new)
         last_id = users[-1].id

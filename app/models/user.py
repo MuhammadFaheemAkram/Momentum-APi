@@ -6,9 +6,10 @@ Settings live in their own table (app/models/user_settings.py), because
 they SYNC between devices with their own version, like a habit does.
 """
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import String
+from sqlalchemy import DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -30,6 +31,9 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     # A disabled account can't use the API (403), but its data is kept.
     is_active: Mapped[bool] = mapped_column(default=True, server_default="true")
+    # Phase 7: DELETE /me sets this and is_active=false at once (no more logins);
+    # a background job then deletes the data in batches (app/jobs/lifecycle.py).
+    deletion_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # One-to-one. lazy="raise": async code must load it on purpose
     # (selectinload / a separate query), never by accident.

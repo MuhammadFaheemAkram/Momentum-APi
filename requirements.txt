@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # RUNTIME dependencies (what the server needs). Pinned.
 # The same stack as Evently (the async backend); new tools arrive with their phase:
-#   Phase 6-7  redis, arq    Phase 8  prometheus-client  (Phase 2's hypothesis is a test tool: requirements-dev.txt)
+#   Phase 6-7  redis, arq (below)    Phase 8  prometheus-client  (Phase 2's hypothesis is a test tool: requirements-dev.txt)
 # On your machine install the dev set instead:  pip install -r requirements-dev.txt
 # ---------------------------------------------------------------------------
 
@@ -29,5 +29,9 @@ pydantic-settings==2.16.3
 pwdlib[argon2]==0.4.2
 PyJWT==2.15.1
 
-# Phase 6: Redis client (redis.asyncio). The read cache; Phase 7's arq job queue uses it too.
-redis==8.2.0
+# Phase 6: Redis client (redis.asyncio): the read cache.
+# Phase 7: arq, the job queue and scheduler on Redis. arq 0.28 needs
+# redis-py < 6, so redis-py is pinned to the last 5.x (everything Phase 6
+# uses exists there; installing arq downgraded 8.2 -> 5.3.1 by itself).
+redis==5.3.1
+arq==0.28.0

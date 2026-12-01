@@ -19,7 +19,8 @@ After the backend come the **Android** integration and then the **iOS** integrat
 - **Phase 3 done** ([summary](PHASE_3_SUMMARY.md)).
 - **Phase 4 done** ([summary](PHASE_4_SUMMARY.md)).
 - **Phase 5 done** ([summary](PHASE_5_SUMMARY.md)). Changed from this plan: mutations carry the **base values** of the fields they change instead of a `baseVersion` (a version can't tell which field changed, and two offline edits on one phone would conflict with each other). See PHASE_5_SUMMARY.
-- **Phase 6 done**, in review ([summary](PHASE_6_SUMMARY.md)). Measured on 2.6M check-ins: compute on read + a Redis cache with version keys were kept; rollup tables were **not** built (the trigger to revisit is in the summary). The weekly/monthly reports are part of `GET /analytics`, and the habit view is `GET /habits/{id}/calendar`.
+- **Phase 6 done** ([summary](PHASE_6_SUMMARY.md)). Measured on 2.6M check-ins: compute on read + a Redis cache with version keys were kept; rollup tables were **not** built (the trigger to revisit is in the summary). The weekly/monthly reports are part of `GET /analytics`, and the habit view is `GET /habits/{id}/calendar`.
+- **Phase 7 done**, in review ([summary](PHASE_7_SUMMARY.md)). arq on Redis for jobs and cron, with the notification **outbox kept** in PostgreSQL. The export is `POST /me/exports`; account deletion is `POST /me/delete-account` (a body with the password); a **sync horizon** (409) after tombstone purges.
 
 ---
 
@@ -143,7 +144,7 @@ user_achievements  user_id, code, unlocked_at                PK (user_id, code)
 user_change_counters  user_id PK, last_version BIGINT       (Phase 4)
 sync_mutations     user_id, mutation_id, result JSONB, created_at  PK (user_id, mutation_id)   (Phase 5)
 habit_rollups      (Phase 6: measured and NOT built; see PHASE_6_SUMMARY for the numbers and the trigger to revisit)
-notifications      outbox + inbox, as in Evently (Phase 7, now sent by arq)
+notifications      outbox + inbox, as in Evently (Phase 7, now sent by arq); data_exports (Phase 7)
 ```
 
 ---
@@ -171,7 +172,7 @@ Sync (Phases 4–5)
 Read models (Phase 6)          GET /dashboard · /analytics?weeks= · /habits/{id}/calendar?weeks=   (reports folded into /analytics)
                                ETag + If-None-Match → 304
 Search                         GET /search?q=   (habits, goals, routines)
-Lifecycle (Phase 7)            POST /me/export → job → GET /me/export/{id} (streamed JSON)
+Lifecycle (Phase 7)            POST /me/exports → job → GET /me/exports/{id}/file (streamed JSON) · POST /me/delete-account · POST /me/reset-progress · GET /notifications
                                POST /me/reset-progress · DELETE /me (job) · GET /me/notifications
 Ops (Phase 8)                  GET /health, /ready, /metrics (Prometheus)
 ```

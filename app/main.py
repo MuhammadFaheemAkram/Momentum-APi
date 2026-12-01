@@ -23,6 +23,7 @@ from app.core.config import settings
 from app.core.database import engine
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
+from app.core.queue import close_queue
 from app.core.redis import close_redis
 from app.core.middleware import request_context_middleware
 
@@ -38,6 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("LAB endpoints are ON (/lab/...). Never enable them in production.")
     yield  # the app serves requests while we're paused here
     await close_redis()
+    await close_queue()
     await engine.dispose()
 
 

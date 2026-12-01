@@ -119,6 +119,26 @@ async def current_version(db: AsyncSession, user_id: uuid.UUID) -> int:
     return value or 0
 
 
+# Phase 7: take N numbers at once, for bulk UPDATEs that skip the flush hook
+# (POST /me/reset-progress tombstones thousands of rows in one statement).
+ALLOCATE_VERSIONS_SQL = text(
+    """
+    INSERT INTO user_change_counters (user_id, last_version) VALUES (:user_id, :count)
+    ON CONFLICT (user_id) DO UPDATE SET last_version = user_change_counters.last_version + :count
+    RETURNING last_version - :count
+    """
+)
+
+
+async def allocate_versions(db: AsyncSession, user_id: uuid.UUID, count: int) -> int:
+    """
+    Reserve `count` versions; returns the number BEFORE the first one, so the
+    rows get base + 1 ... base + count (row_number() in the UPDATE). Locks the
+    counter until commit, exactly like next_version().
+    """
+    return (await db.execute(ALLOCATE_VERSIONS_SQL, {"user_id": user_id, "count": count})).scalar_one()
+
+
 def stamp_versions(session: Session, flush_context, instances) -> None:
     """Give every new or really-changed synced row its next version (see above)."""
     for row in list(session.new) + list(session.dirty):

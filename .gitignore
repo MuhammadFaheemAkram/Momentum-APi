@@ -16,3 +16,4 @@ __pycache__/
 
 # Hypothesis keeps the failing examples it found here (Phase 2)
 .hypothesis/
+var/

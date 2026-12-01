@@ -94,3 +94,31 @@ class GoalMode(StrEnum):
     MANUAL = "MANUAL"
     HABIT = "HABIT"
     ALL_HABITS = "ALL_HABITS"
+
+
+class NotificationKind(StrEnum):
+    """What a push is about (Phase 7)."""
+
+    DAILY_SUMMARY = "DAILY_SUMMARY"  # at the user's dailySummaryTime, in their zone
+    MISSED_HABITS = "MISSED_HABITS"  # late afternoon: habits still due today
+    ACHIEVEMENT = "ACHIEVEMENT"  # a badge was just unlocked
+
+
+class NotificationStatus(StrEnum):
+    """
+    PENDING -> SENT, or SKIPPED (no longer true when its turn came: the nudged
+    habits were done meanwhile), or FAILED after the last retry: the "dead
+    letter", kept with its error for someone to look at.
+    """
+
+    PENDING = "PENDING"
+    SENT = "SENT"
+    SKIPPED = "SKIPPED"
+    FAILED = "FAILED"
+
+
+class ExportStatus(StrEnum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    READY = "READY"
+    FAILED = "FAILED"

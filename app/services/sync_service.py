@@ -108,7 +108,7 @@ class SyncService:
         self.db = db
         self.user = user
 
-    async def changes(self, since: int, limit: int) -> ChangesPage:
+    async def changes(self, since: int, limit: int, bootstrap: bool = False) -> ChangesPage:
         # End the transaction the login check opened (READ COMMITTED), then
         # start a REPEATABLE READ one: SET TRANSACTION must be its first statement.
         await self.db.commit()
@@ -125,7 +125,12 @@ class SyncService:
         purged = await self.db.scalar(
             text("SELECT purged_version FROM user_change_counters WHERE user_id = :user_id"), {"user_id": self.user.id}
         )
-        if since > 0 and purged and since < purged:
+        # Phase 8 fix: NOT for the next pages of a bootstrap. A device that
+        # started at 0 after the purge can't hold any of the purged rows, yet
+        # its cursor (the last version of page 1) can be below the horizon:
+        # without this, page 2 answered 409 and the device restarted at 0,
+        # forever. Found while planning the restore drill (docs/PHASE_8_SUMMARY.md).
+        if since > 0 and not bootstrap and purged and since < purged:
             raise SyncResetRequiredError(
                 f"Deletions after version {since} have been purged. Discard the local sync state and start from 0."
             )

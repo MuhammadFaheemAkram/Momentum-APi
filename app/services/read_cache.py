@@ -47,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.local_time import local_today
+from app.core.metrics import READ_CACHE
 from app.core.redis import get_redis
 from app.models import User
 
@@ -87,9 +88,12 @@ class ReadCache:
             cached = await get_redis().get(key)
         except RedisError as error:
             logger.warning("Read cache unavailable (%s): computing %s", type(error).__name__, name)
+            READ_CACHE.labels("error").inc()
             return _serialize(await compute())
         if cached is not None:
+            READ_CACHE.labels("hit").inc()
             return cached
+        READ_CACHE.labels("miss").inc()
 
         body = _serialize(await compute())
         try:

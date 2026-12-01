@@ -605,7 +605,7 @@ Evently built a worker by hand (poll, `SKIP LOCKED`, a semaphore, graceful stop)
 - **a queue** (`enqueue_job("build_export", id)`, any worker picks it up);
 - **cron jobs** (with a lock, so several workers don't all run them);
 - **concurrency** (`max_jobs`) and **timeouts** per job;
-- **graceful shutdown** (SIGTERM: running jobs finish);
+- **shutdown** on SIGTERM (by default arq CANCELS running jobs and retries them later; Phase 8 adds a wait: section 67);
 - **job ids** for de-duplication.
 
 A job is just `async def job(ctx, ...)`, and `ctx` carries shared resources set up once in `on_startup`. That makes jobs easy to test: call them with your own `ctx`.
@@ -676,3 +676,116 @@ Other data has simpler retention: handled sync mutations after 30 days, old noti
 The tests imported `app.main` first, so they never hit a circular import that broke `arq app.jobs.worker.WorkerSettings`, which imports the worker first. A test that runs `python -c "import app.jobs.worker"` in a fresh process reproduces the real start.
 
 Similar check: after `pip install`, run `pip check` and re-run the tests. Installing arq silently downgraded redis-py.
+
+## Phase 8: Production
+
+### 64. Containers: one image, several services
+
+**One image, several entry points:**
+- `Dockerfile` packages the code once.
+- `docker-compose.yml` starts that image as `migrate` (runs and exits), `api`, `worker` and `push`, next to `postgres` and `redis`.
+
+Kotlin analogy: one APK, several activities.
+
+**What matters in practice:**
+- **Layer order:** copy `requirements.txt` and `pip install` *before* copying the code. A code change then reuses the cached dependency layer.
+- **`exec` in the start command:** `sh -c "... && exec uvicorn ..."` makes Uvicorn PID 1, so it receives Docker's SIGTERM. Without `exec`, the shell receives it and ignores it, and Docker kills everything 10 s later.
+- **A non-root user**, plus a directory created and owned by that user in the image. A named volume mounted there copies that ownership, so the worker can write exports and the API can read them (**one shared volume**, two containers).
+- **Start-up order with conditions:**
+  - `migrate` waits for `db: service_healthy`;
+  - `api` and `worker` wait for `migrate: service_completed_successfully`.
+  - No "sleep 5 and hope".
+- **The connection budget:** every process has its own pool, so processes × (pool + overflow) must stay under PostgreSQL's `max_connections` (100).
+- **Secrets:** come from `.env` through `${VAR:?message}`. Compose refuses to start without them. `.dockerignore` keeps `.env` out of the image.
+
+### 65. Liveness vs readiness
+
+- **`/health` (liveness):** "is the process alive?". Failing it makes the orchestrator **restart** the container. Never fail it because a dependency is down: a restart doesn't fix the database.
+- **`/ready` (readiness):** "should this instance get traffic?". It returns 503 when PostgreSQL is unreachable, and the load balancer stops sending requests here.
+- **A dependency the app can live without** (Redis: the cache and enqueue fail open) gives **200 "degraded"**, not 503. Otherwise one Redis outage takes every API instance out at once and turns a slowdown into a full outage.
+
+### 66. Prometheus metrics
+
+- **The server exposes numbers; Prometheus pulls them** every ~15 s.
+- **Counter:** only goes up (requests, push results); Prometheus computes the rate.
+- **Histogram:** counts observations into buckets. p95 is estimated from the buckets across all instances. That's the reason for a histogram and not a "p95" computed in one process.
+- **Gauge:** a value right now (queue depth, the oldest due notification's lag). Here it's measured at scrape time.
+- **Cardinality:** each label combination is a separate series.
+  - Label by route **template** (`/api/v1/habits/{habit_id}`), never the real path, user id or email.
+  - 404s go to one `unmatched` label (scanners try thousands of paths).
+- **Several processes:** each Uvicorn worker has its own counters, and a scrape reaches one at random.
+  - The fix is the multiprocess mode: `PROMETHEUS_MULTIPROC_DIR`, where each process writes files and `/metrics` adds them up.
+  - Set it only where `/metrics` is served (the API), and empty the directory at start.
+- **Alert on symptoms:**
+  - p95 latency;
+  - 5xx rate;
+  - `momentum_notifications_lag_seconds` growing: the worker is down or stuck.
+
+### 67. Graceful shutdown of a job worker
+
+What `docker stop` (or a deploy) sends: **SIGTERM, then SIGKILL** after `stop_grace_period`.
+
+A worker should:
+1. stop taking new jobs;
+2. let the running ones finish, within a limit;
+3. only then cancel.
+
+**arq's default cancels at once** (`job_completion_wait = 0`) and retries later. Phase 7 claimed otherwise, and its live stop had nothing running.
+
+Now:
+- `job_completion_wait = 25 s`;
+- `stop_grace_period: 40s`, so the grace period is longer than the wait.
+
+A job may still be cancelled, so every job must be **safe to run again**:
+- `asyncio.CancelledError` is a `BaseException`, **not** an `Exception`, so `except Exception` doesn't see it;
+- put the work back to a re-runnable state (an export goes back to PENDING), then re-raise;
+- `asyncio.shield()` makes sure that clean-up write isn't itself cancelled.
+
+### 68. Load testing a sync API
+
+**A useful load test checks correctness, not just speed:**
+- many simulated devices (3 per account, editing the same habits) push and pull concurrently against the real stack;
+- at the end, each device's copy must equal a fresh download.
+
+**Measure from the client:**
+- p50/p95/p99 per kind of request;
+- errors by status;
+- the push results: how often conflicts happen under contention.
+
+**Tokens:** load tests usually **pre-issue tokens** rather than log in, because login is rate-limited by IP and every simulated device shares one IP.
+
+**What this one found: the keep-alive race.**
+- 1–2 pushes per run lost their connection, and the server logged **nothing**.
+- Uvicorn closes idle connections after 5 s by default. A client that reuses one at that moment gets no answer.
+- Reproduced: 8 of 200 at ~5 s idle. With `--timeout-keep-alive 75`: 0.
+- **Rule:** the server's idle timeout must be longer than every client's (OkHttp: 5 min) and load balancer's (an ALB: 60 s).
+- **Clients should retry** a request whose connection dropped, which is safe only for idempotent requests. Here push is idempotent by `mutationId`.
+
+### 69. Backups you have restored
+
+**`pg_dump -Fc`:**
+- a consistent snapshot (one transaction) while the app keeps writing;
+- compressed;
+- `pg_restore` can pick tables from it.
+
+**A drill** proves the backup works:
+1. restore into a new database;
+2. compare every table's row count and the migration version;
+3. time it.
+
+**RPO and RTO:**
+- **RPO** (how much you can lose) = the time since the last dump. Continuous WAL archiving (point-in-time recovery) shrinks it to seconds.
+- **RTO** (how long you're down) = the restore time.
+
+### 70. A restore is a sync event
+
+After a restore, the server forgot everything after the backup, but the **phones didn't**:
+- their `since` cursors point into a lost history;
+- the restored counters **reuse version numbers** the phones already saw, so a phone would silently skip new changes;
+- Phase 6's version-keyed cache could serve old answers.
+
+**The fix (`scripts/after_restore.py`)** jumps every counter a billion ahead and puts the purge horizon there. Then:
+- every old cursor gets 409, and each phone downloads everything again (then pushes what it still has queued);
+- new versions are never reused.
+
+**Bonus bug found while designing it:** a new device paging its first download after a purge got 409 on page 2, because its cursor was below the horizon. The fix: continuation pages of a bootstrap send `bootstrap=true`.

@@ -25,6 +25,7 @@ import uuid
 from fastapi import Request, Response
 
 from app.core.logging import request_id_var
+from app.core.metrics import HTTP_LATENCY, HTTP_REQUESTS, route_label
 
 REQUEST_ID_HEADER = "X-Request-ID"
 VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -65,10 +66,17 @@ async def request_context_middleware(request: Request, call_next) -> Response:
 
 
 def log_request(request: Request, status_code: int, started: float) -> None:
+    """One log line AND the metrics (Phase 8), from the same measurement."""
     # NOTE: this is the time until the response STARTS. For a streaming
     # response (Server-Sent Events in Evently) the body is still being sent after this, so
     # the logged time doesn't include the download itself.
-    duration_ms = round((time.perf_counter() - started) * 1000, 1)
+    seconds = time.perf_counter() - started
+    duration_ms = round(seconds * 1000, 1)
+    # Phase 8: the route TEMPLATE as label, never the real path (app/core/metrics.py).
+    # Known only after routing, which is why this runs after call_next.
+    route = route_label(request.scope)
+    HTTP_REQUESTS.labels(request.method, route, str(status_code)).inc()
+    HTTP_LATENCY.labels(request.method, route).observe(seconds)
     # The path only, never the query string: it can contain search text or
     # other personal data. (And never headers: Authorization holds the token.)
     path = request.url.path

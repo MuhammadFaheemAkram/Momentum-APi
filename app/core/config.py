@@ -97,6 +97,18 @@ class Settings(BaseSettings):
     sync_mutation_retention_days: int = Field(default=30, ge=1)
     notification_retention_days: int = Field(default=90, ge=1)
 
+    # --- Production (Phase 8) ------------------------------------------------
+    # On SIGTERM (docker stop, a deploy), the worker stops taking jobs and gives
+    # the running ones this long to finish; then it cancels them (arq retries a
+    # cancelled job later). Docker's stop_grace_period must be LONGER.
+    worker_shutdown_wait_seconds: int = Field(default=25, ge=0)
+    # GET /metrics: if set, Prometheus must send "Authorization: Bearer <token>".
+    # Unset = open (fine on a private network; NOT on a public port).
+    metrics_token: str | None = None
+    # Read by docker-compose.yml (the database container's password), not by the
+    # app: declared so the shared .env passes validation (unknown keys are errors).
+    postgres_password: str | None = None
+
     # The TIME LAB (/lab/time/...): reproduces the apps' date bugs.
     # Development only: never switch it on in production.
     lab_enabled: bool = False

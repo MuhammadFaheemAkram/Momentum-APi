@@ -20,9 +20,9 @@ This is the fourth backend in the learning path:
 | 4 | Sync I: per-user change counter, **the commit-order gap**, `GET /sync/changes`, ETag/304 and If-Match/412 | ✅ Done ([summary](docs/PHASE_4_SUMMARY.md)) |
 | 5 | Sync II: `POST /sync/push`, **exactly-once mutations**, a **three-way field merge** with rules per type, the **convergence harness** | ✅ Done ([summary](docs/PHASE_5_SUMMARY.md)) |
 | 6 | Analytics at scale: dashboard, analytics, heatmap; **2.6M seeded check-ins**, EXPLAIN, **Redis cache with version keys** vs rollups, measured | ✅ Done ([summary](docs/PHASE_6_SUMMARY.md)) |
-| 7 | Jobs with **arq on Redis**: 21:00 **in each user's zone** (DST-safe), nudges, badge pushes, retries and dead letters; streamed export, account deletion, reset, purges with a **sync horizon** | ✅ Done, in review ([summary](docs/PHASE_7_SUMMARY.md)) |
-| 8 | Production: Docker Compose on Colima, metrics, sync load test, backup drill | ⏳ Next |
-| 9–10 | Android app on the API (app phases 8A/8B) | |
+| 7 | Jobs with **arq on Redis**: 21:00 **in each user's zone** (DST-safe), nudges, badge pushes, retries and dead letters; streamed export, account deletion, reset, purges with a **sync horizon** | ✅ Done ([summary](docs/PHASE_7_SUMMARY.md)) |
+| 8 | Production: **Docker Compose run for real** on Colima, `/ready`, **Prometheus metrics** (multiprocess), graceful worker shutdown, a **sync load test** (90 devices, all converge), a **backup and restore drill** with a new sync epoch | ✅ Done, in review ([summary](docs/PHASE_8_SUMMARY.md)) |
+| 9–10 | Android app on the API (app phases 8A/8B) | ⏳ Next |
 | 11–12 | iOS app on the API (app phases 8A/8B) | |
 
 The full plan, with the reasons for each decision: [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -32,7 +32,7 @@ Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).
 
 The same as Evently: FastAPI (`async def`), SQLAlchemy 2 `AsyncSession` + asyncpg, async Alembic, Pydantic v2 (camelCase JSON), pytest + pytest-asyncio + `httpx.AsyncClient`, Argon2id, JWT + rotating refresh tokens.
 
-Phase 2 added Hypothesis (property-based tests), Phase 6 Redis (`redis.asyncio`, the read cache), Phase 7 **arq** (jobs and cron on Redis). Arriving later: Prometheus metrics and Docker on Colima (Phase 8).
+Phase 2 added Hypothesis (property-based tests), Phase 6 Redis (`redis.asyncio`, the read cache), Phase 7 **arq** (jobs and cron on Redis), Phase 8 **prometheus-client** and **Docker Compose on Colima**.
 
 ## Project Structure
 
@@ -48,6 +48,7 @@ momentum-api/
 │   │   ├── redis.py            ← one shared Redis client, short timeouts (Phase 6)
 │   │   ├── queue.py            ← the API's best-effort enqueue (arq) (Phase 7)
 │   │   ├── push.py             ← the push client (from Evently) (Phase 7)
+│   │   ├── metrics.py          ← Prometheus counters/histograms, multiprocess mode (Phase 8)
 │   │   └── ...                 ← config, async database (+ save(): who commits, Phase 5), errors, logging, middleware, security, rate limits (from Evently)
 │   ├── domain/                 ← pure rules: streaks, ranks (fractional indexing), goal windows, achievements, the three-way merge
 │   ├── models/                 ← users, settings, habits, entries, routines (+ items, checks), goals (+ progress), achievements, change counters, sync mutations
@@ -57,14 +58,20 @@ momentum-api/
 │   ├── jobs/                   ← Phase 7: worker.py (arq settings), notifications.py (schedule, dispatch, deliver), lifecycle.py (export, deletion, purge)
 │   ├── fakes/push_provider.py  ← a fake FCM/APNs on port 8005 (from Evently)
 │   ├── lab/time_lab.py         ← both apps' date bugs, reproduced
-│   └── api/routes/             ← auth, settings, habits, entries, today, routines, goals, achievements, search, sync, health, lab
+│   └── api/routes/             ← auth, settings, habits, entries, today, routines, goals, achievements, search, sync, me, lab; health.py = /health, /ready, /metrics
 ├── alembic/                    ← migrations (async env.py)
 ├── scripts/
 │   ├── seed_demo_data.py       ← demo@momentum.app: 5 habits, 2 weeks of check-ins, 2 routines, 3 goals
 │   ├── backfill_achievements.py ← unlock badges users already earned (after adding a badge)
 │   ├── seed_scale.py           ← 10,000 users / 2.6M check-ins in a separate *bench* database (Phase 6)
-│   └── benchmark_reads.py      ← p50/p95, cold vs warm, cache miss vs hit, rollup costs, throughput, EXPLAIN
-├── tests/                      ← 321 async tests (incl. Hypothesis: streaks, merge rules, the convergence harness)
+│   ├── benchmark_reads.py      ← p50/p95, cold vs warm, cache miss vs hit, rollup costs, throughput, EXPLAIN
+│   ├── load_sync.py            ← sync load test: many devices push + pull, then must equal a fresh download (Phase 8)
+│   ├── keepalive_race.py       ← reproduces the keep-alive race the load test found (Phase 8)
+│   ├── backup_drill.sh         ← pg_dump, restore into a new DB, compare every table (Phase 8)
+│   └── after_restore.py        ← the last step of any restore: a new sync epoch (Phase 8)
+├── tests/                      ← 343 async tests (incl. Hypothesis: streaks, merge rules, the convergence harness)
+├── Dockerfile, .dockerignore   ← one image for api, worker, migrate, push (Phase 8)
+├── docker-compose.yml          ← db, redis, migrate, api (2 processes), worker, push (Phase 8)
 └── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
 ```
 
@@ -121,12 +128,27 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app), Redis (`brew 
 | What the fake provider "delivered" | `curl http://127.0.0.1:8005/v1/messages` |
 | Benchmark the read models (bench DB, see PHASE_6_SUMMARY) | `python -m scripts.benchmark_reads --database-url <bench url>` |
 | Unlock already-earned badges | `python -m scripts.backfill_achievements` |
+| **Everything in Docker** (once per boot: `colima start --cpu 4 --memory 6`) | `docker compose up --build -d`, then `docker compose ps` |
+| Seed the demo login in Docker | `docker compose run --rm migrate python -m scripts.seed_demo_data` |
+| Logs / stop | `docker compose logs -f api worker` / `docker compose down` (data stays in volumes) |
+| Readiness and metrics | `curl localhost:8004/ready`, `curl localhost:8004/metrics` |
+| Sync load test, inside the Docker network | `docker compose run --rm --no-deps migrate python -m scripts.load_sync --base-url http://api:8004` |
+| Backup and restore drill | `./scripts/backup_drill.sh` |
 | Check for unused imports | `python -m pyflakes app tests scripts` |
 | New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types and CHECKs) |
 | Apply migrations | `alembic upgrade head` |
 | Models and DB in sync? | `alembic check` |
 
 Ports: 8000 Movie, 8001 SpendWise, 8002 Evently, 8003 Evently's fake push provider, **8004 Momentum**, **8005 Momentum's fake push provider**.
+
+## Reading Order for Phase 8
+
+1. `docs/PHASE_8_SUMMARY.md`, then `docs/LEARNING_NOTES.md` sections 64–70
+2. `Dockerfile` + `docker-compose.yml`: one image, five services, start-up order, the connection budget
+3. `app/api/routes/health.py` + `app/core/metrics.py` + `tests/test_ops.py`: liveness vs readiness, metrics and their labels
+4. `app/jobs/worker.py` (GRACEFUL SHUTDOWN) + `app/jobs/lifecycle.py` (`build_export`) + `tests/test_worker.py`
+5. `scripts/load_sync.py` and `scripts/keepalive_race.py`: what the load test checks, and the bug it found
+6. `scripts/backup_drill.sh` + `app/core/versions.py` (`start_new_sync_epoch`): why a restore is a sync event
 
 ## Reading Order for Phase 7
 

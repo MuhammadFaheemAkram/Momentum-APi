@@ -20,7 +20,8 @@ After the backend come the **Android** integration and then the **iOS** integrat
 - **Phase 4 done** ([summary](PHASE_4_SUMMARY.md)).
 - **Phase 5 done** ([summary](PHASE_5_SUMMARY.md)). Changed from this plan: mutations carry the **base values** of the fields they change instead of a `baseVersion` (a version can't tell which field changed, and two offline edits on one phone would conflict with each other). See PHASE_5_SUMMARY.
 - **Phase 6 done** ([summary](PHASE_6_SUMMARY.md)). Measured on 2.6M check-ins: compute on read + a Redis cache with version keys were kept; rollup tables were **not** built (the trigger to revisit is in the summary). The weekly/monthly reports are part of `GET /analytics`, and the habit view is `GET /habits/{id}/calendar`.
-- **Phase 7 done**, in review ([summary](PHASE_7_SUMMARY.md)). arq on Redis for jobs and cron, with the notification **outbox kept** in PostgreSQL. The export is `POST /me/exports`; account deletion is `POST /me/delete-account` (a body with the password); a **sync horizon** (409) after tombstone purges.
+- **Phase 7 done** ([summary](PHASE_7_SUMMARY.md)). arq on Redis for jobs and cron, with the notification **outbox kept** in PostgreSQL. The export is `POST /me/exports`; account deletion is `POST /me/delete-account` (a body with the password); a **sync horizon** (409) after tombstone purges.
+- **Phase 8 done**, in review ([summary](PHASE_8_SUMMARY.md)). Docker Compose ran for real on Colima. Additions to this plan: `GET /sync/changes?bootstrap=true` for the next pages of a first download (a Phase 7 bug), `scripts/after_restore.py` (a restore starts a new sync epoch), and Uvicorn's keep-alive raised to 75 s (a race the load test found). The backend is complete; next is the Android app.
 
 ---
 

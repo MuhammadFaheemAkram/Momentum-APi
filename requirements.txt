@@ -35,3 +35,7 @@ PyJWT==2.15.1
 # uses exists there; installing arq downgraded 8.2 -> 5.3.1 by itself).
 redis==5.3.1
 arq==0.28.0
+
+# Phase 8: Prometheus metrics (GET /metrics). Its multiprocess mode adds up
+# the counters of every Uvicorn worker process (app/core/metrics.py).
+prometheus-client==0.26.0

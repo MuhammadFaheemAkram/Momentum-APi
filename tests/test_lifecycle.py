@@ -216,6 +216,31 @@ async def test_purging_old_tombstones_sets_the_sync_horizon(user_client, frozen_
     assert (await user_client.get("/api/v1/sync/changes", params={"since": 0})).status_code == 200
 
 
+async def test_a_new_device_can_page_its_first_download_after_a_purge(user_client, frozen_clock, job_ctx):
+    """
+    Phase 8 fix. The purged tombstone has a HIGHER version than the live rows,
+    so a new device's cursor after page 1 is below the horizon. Without
+    bootstrap=true, page 2 answered 409 and the device restarted at 0 forever.
+    """
+    habit = await make_habit(user_client)
+    for day in ("2026-11-26", "2026-11-27", "2026-11-28"):
+        await check_in(user_client, habit, day)
+    await check_in(user_client, habit, "2026-11-29")
+    await user_client.delete(f"/api/v1/habits/{habit}/entries/2026-11-29")  # the newest version: a tombstone
+    frozen_clock.set(LATER)
+    await purge(job_ctx)
+
+    first = (await user_client.get("/api/v1/sync/changes", params={"since": 0, "limit": 2})).json()
+    assert first["hasMore"]
+    as_before = await user_client.get("/api/v1/sync/changes", params={"since": first["nextSince"], "limit": 2})
+    assert as_before.status_code == 409  # the bug: an endless loop for the device
+
+    changes, since = await pull_everything(user_client, limit=2)  # bootstrap=true on pages 2+
+    entries = sorted(c["key"]["localDate"] for c in changes if c["entity"] == "HABIT_ENTRY" and not c["deleted"])
+    assert entries == ["2026-11-26", "2026-11-27", "2026-11-28"]  # everything live, nothing lost
+    assert (await user_client.get("/api/v1/sync/changes", params={"since": since})).status_code == 200  # in sync from now on
+
+
 async def test_young_tombstones_and_referenced_parents_stay(user_client, frozen_clock, job_ctx):
     """A deleted habit whose check-in still exists is kept: purging it would change the check-in behind the phones' back."""
     parent = await make_habit(user_client)

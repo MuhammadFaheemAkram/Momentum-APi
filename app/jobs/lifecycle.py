@@ -42,6 +42,7 @@ database change those child rows (CASCADE) without new versions, behind
 every phone's back.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -89,6 +90,16 @@ async def build_export(ctx: dict, export_id: str) -> str:
 
     try:
         size = await write_export(ctx["sessions"], user_id, the_id)
+    except asyncio.CancelledError:
+        # The worker is shutting down (Phase 8). CancelledError is NOT an
+        # Exception (it's a BaseException), so the branch below never saw it
+        # and the export stayed RUNNING: arq's retry then found it "not
+        # pending" and it waited 15 minutes for requeue_stale_requests.
+        # Put it back to PENDING so the retry starts it again. shield(): this
+        # task is being cancelled, and the reset must still reach the database.
+        export_path(the_id).with_suffix(".partial").unlink(missing_ok=True)
+        await asyncio.shield(_back_to_pending(ctx["sessions"], the_id))
+        raise
     except Exception as error:  # noqa: BLE001 - any failure is recorded on the row, then re-raised for arq's log
         async with ctx["sessions"]() as db:
             export = await db.get(DataExport, the_id)
@@ -107,6 +118,14 @@ async def build_export(ctx: dict, export_id: str) -> str:
         export.expires_at = now + timedelta(hours=settings.export_ttl_hours)
         await db.commit()
     return "ready"
+
+
+async def _back_to_pending(sessions, export_id: uuid.UUID) -> None:
+    async with sessions() as db:
+        await db.execute(
+            text("UPDATE data_exports SET status = 'PENDING' WHERE id = :id AND status = 'RUNNING'"), {"id": export_id}
+        )
+        await db.commit()
 
 
 async def write_export(sessions, user_id: uuid.UUID, export_id: uuid.UUID) -> int:

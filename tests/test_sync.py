@@ -12,17 +12,24 @@ from tests.test_routines import ROUTINES, make_routine
 CHANGES = "/api/v1/sync/changes"
 
 
-async def pull(client, since=0, limit=500) -> dict:
-    response = await client.get(CHANGES, params={"since": since, "limit": limit})
+async def pull(client, since=0, limit=500, bootstrap=False) -> dict:
+    params = {"since": since, "limit": limit} | ({"bootstrap": "true"} if bootstrap else {})
+    response = await client.get(CHANGES, params=params)
     assert response.status_code == 200, response.text
     return response.json()
 
 
 async def pull_everything(client, since=0, limit=500) -> tuple[list[dict], int]:
-    """Page until hasMore is false, like the apps will. Returns (all changes, the final nextSince)."""
+    """
+    Page until hasMore is false, like the apps will. Returns (all changes, the final nextSince).
+    A download that started at 0 sends bootstrap=true on its next pages (Phase 8).
+    """
     changes = []
+    bootstrap = since == 0
+    first = True
     while True:
-        page = await pull(client, since, limit)
+        page = await pull(client, since, limit, bootstrap=bootstrap and not first)
+        first = False
         changes.extend(page["changes"])
         since = page["nextSince"]
         if not page["hasMore"]:

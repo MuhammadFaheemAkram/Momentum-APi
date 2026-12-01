@@ -65,8 +65,6 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.base import SyncColumnsMixin
-
 # An UPSERT: a user's first change creates their counter row at 1.
 NEXT_VERSION_SQL = text(
     """
@@ -139,8 +137,51 @@ async def allocate_versions(db: AsyncSession, user_id: uuid.UUID, count: int) ->
     return (await db.execute(ALLOCATE_VERSIONS_SQL, {"user_id": user_id, "count": count})).scalar_one()
 
 
+# ---------------------------------------------------------------------------
+# AFTER A RESTORE FROM BACKUP (Phase 8): a new sync "epoch" for everyone.
+#
+# A backup is the database at some moment T. Restoring it throws away every
+# change after T, but the PHONES still have them, and their `since` cursors
+# point into a history the server no longer has. Worse, the counters went
+# back too, so new writes REUSE version numbers the phones already saw for
+# other rows: a phone at since=900 would silently skip the restored server's
+# new versions 851..900. And Phase 6's read cache is keyed by the version, so
+# old cached answers would come back for the reused numbers.
+#
+# The fix reuses Phase 7's purge horizon. Jump every counter far ahead and
+# put the horizon at the new value V, so EVERY existing cursor is refused:
+#     since < V  -> 409 SYNC_RESET_REQUIRED ("older than the horizon")
+#     since > V  -> 409 ("ahead of the server")
+#     since = V  -> impossible: V is a billion versions past anything issued
+# Each phone downloads everything again from 0 (and then pushes what it has
+# that the server lost: its pending mutations). New versions are > V, so no
+# number is ever reused and no cached answer is reachable.
+# Run by scripts/after_restore.py, as the LAST step of every restore.
+# ---------------------------------------------------------------------------
+RESTORE_GAP = 1_000_000_000
+
+NEW_SYNC_EPOCH_SQL = text(
+    """
+    UPDATE user_change_counters
+    SET last_version = last_version + :gap, purged_version = last_version + :gap
+    """
+)
+
+
+async def start_new_sync_epoch(db: AsyncSession) -> int:
+    """Every user's cursors become invalid. Returns how many users. The caller commits."""
+    result = await db.execute(NEW_SYNC_EPOCH_SQL, {"gap": RESTORE_GAP})
+    return result.rowcount
+
+
 def stamp_versions(session: Session, flush_context, instances) -> None:
     """Give every new or really-changed synced row its next version (see above)."""
+    # Imported HERE, not at the top: app.models imports THIS module (to register
+    # the hook), so a top-level import made a cycle whenever versions was imported
+    # FIRST, as scripts/after_restore.py does (Phase 8; the tests import app.main
+    # first and never saw it). Python caches imports: this is a dict lookup per flush.
+    from app.models.base import SyncColumnsMixin
+
     for row in list(session.new) + list(session.dirty):
         if not isinstance(row, SyncColumnsMixin):
             continue

@@ -15,13 +15,24 @@ arq (by the author of Pydantic) is that, as a library, on Redis:
     (with a lock in Redis, so several worker processes don't all run them)
   - CONCURRENCY: up to max_jobs jobs at once in one process (asyncio, like
     Evently's Semaphore)
-  - TIMEOUTS per job, and GRACEFUL SHUTDOWN: on Ctrl+C or SIGTERM, running
-    jobs finish first
+  - TIMEOUTS per job, and SHUTDOWN on Ctrl+C or SIGTERM (see below)
   - job ids for de-duplication, deferred jobs, results kept for a while
 
 What arq does NOT give: a transaction with PostgreSQL. So what must never
 be lost (notifications, export requests, deletion requests) is still a ROW;
 Redis only says "work on this now" (app/models/notification.py).
+
+GRACEFUL SHUTDOWN (Phase 8 correction)
+--------------------------------------
+Phase 7's notes said running jobs "finish first" on SIGTERM. Wrong: by
+default arq CANCELS them at once (job_completion_wait = 0) and runs them
+again later. Phase 7's live stop happened to have nothing running. Now:
+job_completion_wait = WORKER_SHUTDOWN_WAIT_SECONDS (25): on SIGTERM the
+worker takes no new jobs, gives the running ones 25 s, and only then cancels.
+docker-compose.yml's stop_grace_period (40 s) is longer, or Docker would
+SIGKILL it in the middle. A job still cancelled must be safe to run again:
+deliver (lease + idempotency key), delete_account (batches, re-runnable),
+build_export (back to PENDING, app/jobs/lifecycle.py).
 
 `ctx` is the dict arq passes to every job (Kotlin: like a DI container
 handed to each worker). startup() puts the shared things in it once: the
@@ -72,5 +83,6 @@ class WorkerSettings:
     on_shutdown = shutdown
     redis_settings = redis_settings()
     max_jobs = settings.worker_max_jobs
+    job_completion_wait = settings.worker_shutdown_wait_seconds  # see GRACEFUL SHUTDOWN above
     job_timeout = 600  # seconds; an export of years of history fits easily
     keep_result = 3600  # job results (and their ids) stay an hour: repeats of the same id are ignored

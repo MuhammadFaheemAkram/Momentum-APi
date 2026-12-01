@@ -1,0 +1,125 @@
+# ---------------------------------------------------------------------------
+# Momentum: everything in containers (Phase 8), run for real on Colima.
+#
+#     colima start --cpu 4 --memory 6       (once per boot: the Linux VM)
+#     docker compose up --build -d          (build the image, start everything)
+#     docker compose ps                     (all healthy?)
+#     docker compose logs -f api worker
+#     docker compose down                   (stop; data stays in the volumes)
+#
+#   db        PostgreSQL 18 (no published port: only the containers reach it)
+#   redis     Redis 8: read cache + arq job queue
+#   migrate   `alembic upgrade head` once, then exits; api and worker wait for it
+#   api       Uvicorn, 2 processes, on :8004   (healthcheck: GET /ready)
+#   worker    arq: notifications, exports, deletions, purge
+#   push      the FAKE push provider on :8005  (stands in for FCM/APNs)
+#
+# The values in ${...} come from .env (never committed): JWT_SECRET_KEY,
+# POSTGRES_PASSWORD, DEMO_USER_PASSWORD. Compose reads .env by itself for
+# these substitutions; the containers get ONLY the variables listed here.
+#
+# CONNECTION BUDGET (PostgreSQL allows 100 by default):
+#   api     2 processes x (10 pool + 10 overflow) = 40
+#   worker  1 process   x (5 + 5)                 = 10
+#   migrate, backups, psql                        =  a few     -> ~55, room to spare
+# Every process has its OWN pool; adding processes multiplies connections.
+# ---------------------------------------------------------------------------
+
+# ONE image for every app service. Only `migrate` has `build: .`: with it on
+# all four, Compose built the same image four times IN PARALLEL and the
+# builds raced for the tag ("image momentum-api:local already exists").
+# pull_policy: never = it's local, never look for it on Docker Hub.
+x-app: &app
+  image: momentum-api:local
+  pull_policy: never
+  environment: &app-env
+    DATABASE_URL: postgresql+asyncpg://momentum_api_user:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/momentum_db
+    REDIS_URL: redis://redis:6379/0
+    PUSH_PROVIDER_URL: http://push:8005
+    JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
+    DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-}
+    METRICS_TOKEN: ${METRICS_TOKEN:-}
+    LOG_JSON: "true"
+    LAB_ENABLED: "false"
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: momentum_api_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: momentum_db
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U momentum_api_user -d momentum_db"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    # AOF: the queue survives a Redis restart. (Not critical: every job's
+    # durable record is a PostgreSQL row, and the dispatcher re-enqueues.)
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    <<: *app
+    build: .    # `docker compose up --build` rebuilds it; plain `up`/`run` reuse it
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    ports: ["8004:8004"]
+    environment:
+      <<: *app-env
+      API_WORKERS: ${API_WORKERS:-2}         # processes; API_WORKERS=4 docker compose up -d (see the budget above)
+      PROMETHEUS_MULTIPROC_DIR: /tmp/metrics   # add up both processes' metrics
+    volumes:
+      - exports:/app/var/exports   # SHARED with the worker: it writes, the API serves
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/ready', timeout=3)"]
+      interval: 5s
+      retries: 12
+    stop_grace_period: 20s   # > --timeout-graceful-shutdown 10
+
+  worker:
+    <<: *app
+    command: ["arq", "app.jobs.worker.WorkerSettings"]
+    environment:
+      <<: *app-env
+      DB_POOL_SIZE: "5"
+      DB_MAX_OVERFLOW: "5"
+    volumes:
+      - exports:/app/var/exports
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    # SIGTERM -> no new jobs, running ones get WORKER_SHUTDOWN_WAIT_SECONDS (25),
+    # then cancelled. This must be longer, or Docker SIGKILLs it mid-job.
+    stop_grace_period: 40s
+
+  push:
+    <<: *app
+    command: ["uvicorn", "app.fakes.push_provider:app", "--host", "0.0.0.0", "--port", "8005"]
+    ports: ["8005:8005"]
+
+volumes:
+  db-data:
+  redis-data:
+  exports:

@@ -24,8 +24,8 @@ This is the fourth backend in the learning path:
 | 8 | Production: **Docker Compose run for real** on Colima, `/ready`, **Prometheus metrics** (multiprocess), graceful worker shutdown, a **sync load test** (90 devices, all converge), a **backup and restore drill** with a new sync epoch | ✅ Done ([summary](docs/PHASE_8_SUMMARY.md)) |
 | 9 | Android app 8A: auth, Room v2 + **outbox**, the **sync engine** in WorkManager; two devices offline converge (verified live) | ✅ Done (Android `docs/PHASE_8A_SUMMARY.md`, branch `feature/api-binding`) |
 | 10 | Android app 8B: this API's read models cached with **ETags** (304s), settings synced, notifications, search, another device's edits on app open; the first real Room migration, verified by a live 8A → 8B update | ✅ Done (Android `docs/PHASE_8B_SUMMARY.md`) |
-| 11 | iOS app 8A: auth (Keychain), SwiftData v2 + **outbox**, the **sync engine**; login download, offline edit and another device's edit verified live (`compare_ios` CONVERGED) | ✅ Done, in review (iOS `docs/PHASE_8A_SUMMARY.md`, branch `feature/api-binding`) |
-| 12 | iOS app 8B: read models, settings, search; Android + iOS + Swagger converge | ⏳ Next |
+| 11 | iOS app 8A: auth (Keychain), SwiftData v2 + **outbox**, the **sync engine**; login download, offline edit and another device's edit verified live (`compare_ios` CONVERGED) | ✅ Done (iOS `docs/PHASE_8A_SUMMARY.md`, branch `feature/api-binding`) |
+| 12 | iOS app 8B: this API's read models cached with **ETags** (304s), account settings synced, the inbox, search; a real 8A → 8B update with an unsent edit; two devices' offline goal increments merged (8 + 1 + 2 = 11) | ✅ Done, in review (iOS `docs/PHASE_8B_SUMMARY.md`) |
 
 The full plan, with the reasons for each decision: [docs/ROADMAP.md](docs/ROADMAP.md).
 Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).

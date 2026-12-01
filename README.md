@@ -22,9 +22,9 @@ This is the fourth backend in the learning path:
 | 6 | Analytics at scale: dashboard, analytics, heatmap; **2.6M seeded check-ins**, EXPLAIN, **Redis cache with version keys** vs rollups, measured | ✅ Done ([summary](docs/PHASE_6_SUMMARY.md)) |
 | 7 | Jobs with **arq on Redis**: 21:00 **in each user's zone** (DST-safe), nudges, badge pushes, retries and dead letters; streamed export, account deletion, reset, purges with a **sync horizon** | ✅ Done ([summary](docs/PHASE_7_SUMMARY.md)) |
 | 8 | Production: **Docker Compose run for real** on Colima, `/ready`, **Prometheus metrics** (multiprocess), graceful worker shutdown, a **sync load test** (90 devices, all converge), a **backup and restore drill** with a new sync epoch | ✅ Done ([summary](docs/PHASE_8_SUMMARY.md)) |
-| 9 | Android app 8A: auth, Room v2 + **outbox**, the **sync engine** in WorkManager; two devices offline converge (verified live) | ✅ Done, in review (Android `docs/PHASE_8A_SUMMARY.md`, branch `feature/api-binding`) |
-| 10 | Android app 8B: server read models, settings, notifications, search, multi-device | ⏳ Next |
-| 11–12 | iOS app on the API (app phases 8A/8B) | |
+| 9 | Android app 8A: auth, Room v2 + **outbox**, the **sync engine** in WorkManager; two devices offline converge (verified live) | ✅ Done (Android `docs/PHASE_8A_SUMMARY.md`, branch `feature/api-binding`) |
+| 10 | Android app 8B: this API's read models cached with **ETags** (304s), settings synced, notifications, search, another device's edits on app open; the first real Room migration, verified by a live 8A → 8B update | ✅ Done, in review (Android `docs/PHASE_8B_SUMMARY.md`) |
+| 11–12 | iOS app on the API (app phases 8A/8B) | ⏳ Next |
 
 The full plan, with the reasons for each decision: [docs/ROADMAP.md](docs/ROADMAP.md).
 Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).

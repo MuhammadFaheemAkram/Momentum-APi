@@ -13,3 +13,4 @@ docs/
 .idea/
 .vscode/
 .DS_Store
+deploy/ec2/

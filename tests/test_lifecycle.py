@@ -12,11 +12,13 @@ import json
 import uuid
 from datetime import timedelta
 
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select, text, update
 
 from app.core.exports import export_path
 from app.jobs.lifecycle import build_export, delete_account, purge, requeue_stale_requests
 from app.models import DataExport, HabitEntry, SyncMutation, User, UserChangeCounter
+from app.main import app
 from tests.conftest import TEST_PASSWORD, TestSessionLocal
 from tests.test_entries import check_in, make_habit
 from tests.test_goals import make_goal
@@ -58,6 +60,19 @@ async def test_an_export_from_request_to_download(user_client, job_ctx):
     assert [g["title"] for g in data["goals"]] == ["Read 12 books"]
     assert [b["code"] for b in data["achievements"]] == ["first_completion"]
     assert len(download.content) == status["sizeBytes"]
+
+
+async def test_the_download_path_keeps_the_path_prefix(user_client, job_ctx):
+    """Behind https://<domain>/momentum/ (uvicorn --root-path /momentum) the file URL includes the prefix."""
+    export_id = (await user_client.post("/api/v1/me/exports")).json()["id"]
+    assert await build_export(job_ctx, export_id) == "ready"
+
+    transport = ASGITransport(app=app, raise_app_exceptions=False, root_path="/momentum")
+    async with AsyncClient(transport=transport, base_url="http://test", headers=user_client.headers) as behind_nginx:
+        status = (await behind_nginx.get(f"/api/v1/me/exports/{export_id}")).json()
+        assert status["downloadPath"] == f"/momentum/api/v1/me/exports/{export_id}/file"
+        download = await behind_nginx.get(status["downloadPath"])
+    assert download.status_code == 200 and json.loads(download.content)["format"] == "momentum-export/1"
 
 
 async def test_one_export_at_a_time(user_client):

@@ -76,7 +76,8 @@ momentum-api/
 ├── tests/                      ← 343 async tests (incl. Hypothesis: streaks, merge rules, the convergence harness)
 ├── Dockerfile, .dockerignore   ← one image for api, worker, migrate, push (Phase 8)
 ├── docker-compose.yml          ← db, redis, migrate, api (2 processes), worker, push (Phase 8)
-└── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
+├── deploy/ec2/                  ← AWS EC2: setup_server.sh, deploy.sh, run.sh, systemd units (API + worker), Nginx files, secrets template
+└── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY, DEPLOY_EC2
 ```
 
 ## Setup
@@ -146,6 +147,16 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app), Redis (`brew 
 | Models and DB in sync? | `alembic check` |
 
 Ports: 8000 Movie, 8001 SpendWise, 8002 Evently, 8003 Evently's fake push provider, **8004 Momentum**, **8005 Momentum's fake push provider**.
+
+## Deployment (AWS EC2)
+
+Runs on the same EC2 instance as SpendWise and the other APIs: one Nginx site with HTTPS, one path per API. This API lives at **`https://<domain>/momentum/`**, as the `momentum-api` systemd service on `127.0.0.1:8004`, with the arq worker as `momentum-worker` and the server's own Redis. One-time setup is `deploy/ec2/setup_server.sh`; after that every deploy is one command from your Mac:
+
+```bash
+ssh spendwise-ec2 'sudo bash /opt/momentum/momentum-api/deploy/ec2/deploy.sh'
+```
+
+Steps, the Neon URL change for asyncpg, and what runs compared with docker-compose.yml: **[docs/DEPLOY_EC2.md](docs/DEPLOY_EC2.md)**.
 
 ## Reading Order for Phase 8
 
